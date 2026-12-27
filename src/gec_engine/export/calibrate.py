@@ -293,9 +293,11 @@ def calibrate_quantized_onnx(
     Returns:
         Frozen ``CalibrationLock`` telemetry record.
     """
-    from transformers import AutoTokenizer
+    from transformers import PreTrainedTokenizerFast
 
-    tokenizer = AutoTokenizer.from_pretrained(str(tokenizer_dir))
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_file=str(tokenizer_dir / "tokenizer.json")
+    )
     session = _build_cpu_session(int8_onnx_path, intra_threads=intra_threads)
 
     cal_det, cal_margin, cal_y = _score_eval_split(
