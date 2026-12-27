@@ -1,0 +1,62 @@
+# SPEC-WG-GEC-001 (Rev 0.2.0) — Track A (Commercial Clean-Room, Full Scale)
+# Zero non-commercial corpora (excludes W&I+LOCNESS, FCE, NUCLE, Lang-8, CoEdIT).
+
+[project]
+track = "track_a_commercial"
+seed = 42
+backbone_model = "jhu-clsp/ettin-encoder-68m"
+protected_token = "<PROTECTED>"
+embedding_pad_multiple = 64
+max_seq_len = 128
+tag_vocab_size = 5000
+
+[paths]
+raw_dir = "data/raw"
+staged_dir = "data/staged"
+shards_dir = "data/shards"
+vocab_dir = "data/vocab"
+eval_dir = "data/eval"
+
+[hygiene]
+min_chars = 5
+max_chars = 4096
+min_tokens = 2
+max_tokens = 96
+min_word_edits = 1
+max_word_edits = 3
+max_char_edit_ratio = 0.25
+min_cosine_similarity = 0.50
+drop_all_lower = true
+drop_all_upper = true
+
+[stage1_c4_200m]
+enabled = true
+hf_repo = "liweili/c4_200m"
+target_rows = 5_000_000
+shard_rows = 250_000
+val_rows = 5_000
+
+[stage2_clean_room]
+enabled = true
+hf_repo = "HuggingFaceFW/fineweb-edu"
+hf_subset = "sample-10BT"
+target_rows = 500_000
+shard_rows = 100_000
+val_rows = 2_500
+protected_injection_rate = 0.15
+max_corruptions_per_sentence = 3
+
+[stage3_polish]
+enabled = true
+target_rows = 80_000
+shard_rows = 40_000
+val_rows = 2_500
+identity_ratio = 0.40
+protected_injection_rate = 0.15
+max_corruptions_per_sentence = 2
+
+[eval_slot]
+# Reserved ingestion slot for the 6,000-row proprietary SPEC-WG-EVAL-001 dataset.
+expected_rows = 6_000
+cal_val_rows = 3_000
+locked_test_rows = 3_000

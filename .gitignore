@@ -1,0 +1,30 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Datasets, shards, checkpoints, and exported models (large binary artifacts)
+data/
+checkpoints/
+artifacts/
+*.parquet
+*.onnx
+*.onnx.data
+*.pt
+*.safetensors
+*.zip
+*.tsv
+*.jsonl
+
+# Local secrets & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
