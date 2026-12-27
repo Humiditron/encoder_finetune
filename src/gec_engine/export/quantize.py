@@ -89,7 +89,7 @@ def _collect_excluded_from_model(model_proto: object) -> list[str]:
             continue
         for inp in node.input:
             dims = init_shapes.get(inp)
-            if dims is not None and len(dims) == 2 and dims in _FP32_PRESERVED_SHAPES:
+            if dims in _FP32_PRESERVED_SHAPES:
                 shape_hits.add(node.name)
                 break
 

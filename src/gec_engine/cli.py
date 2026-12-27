@@ -17,6 +17,7 @@ from gec_engine.data.eval_builder import (
 )
 from gec_engine.data.eval_slot import ingest_eval_dataset
 from gec_engine.data.pipeline import normalize_staged_shards, run_full_pipeline
+from gec_engine.data.polish_v2 import run_build_polish_v2
 from gec_engine.data.tagger import verify_ettin_tokenizer
 
 
@@ -72,6 +73,19 @@ def _cmd_prepare(args: argparse.Namespace) -> None:
         cfg, stage=args.stage, limit_rows=args.limit_rows
     )
     print(json.dumps(manifest, indent=2))
+
+
+def _cmd_build_polish_v2(args: argparse.Namespace) -> None:
+    """Build targeted Stage III Polish v2 shards reusing frozen 5k tag vocab."""
+    from dataclasses import asdict
+
+    cfg = load_config(Path(args.config))
+    summary = run_build_polish_v2(
+        cfg,
+        target_train=args.train_rows,
+        target_val=args.val_rows,
+    )
+    print(json.dumps(asdict(summary), indent=2))
 
 
 def _cmd_normalize_staged(args: argparse.Namespace) -> None:
@@ -193,6 +207,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_prep.add_argument("--limit-rows", type=int, default=None)
     p_prep.set_defaults(func=_cmd_prepare)
+
+    p_p2 = sub.add_parser(
+        "build-polish-v2",
+        help="Build targeted Stage III Polish v2 confusable/contraction shards.",
+    )
+    p_p2.add_argument("--config", default="configs/track_a_full.toml")
+    p_p2.add_argument("--train-rows", type=int, default=100_000)
+    p_p2.add_argument("--val-rows", type=int, default=2_500)
+    p_p2.set_defaults(func=_cmd_build_polish_v2)
 
     p_norm = sub.add_parser(
         "normalize-staged",

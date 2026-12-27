@@ -70,7 +70,7 @@ class StageTrainConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     enabled: bool = True
-    data_stage: Literal["stage1", "stage2", "stage3"] = "stage1"
+    data_stage: Literal["stage1", "stage2", "stage3", "stage3_v2"] = "stage1"
     freeze_encoder: bool = False
     epochs: int = Field(default=1, ge=1)
     effective_batch_size: int = Field(default=256, ge=1)
