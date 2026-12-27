@@ -12,7 +12,7 @@ import json
 import math
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -436,7 +436,7 @@ def run_curriculum(
 
     report_path = config.paths.output_dir / "training_summary.json"
     report_path.write_text(
-        json.dumps([s.__dict__ for s in summaries], indent=2) + "\n",
+        json.dumps([asdict(s) for s in summaries], indent=2) + "\n",
         encoding="utf-8",
     )
     return summaries

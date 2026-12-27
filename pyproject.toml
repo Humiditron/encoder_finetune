@@ -39,6 +39,7 @@ dev = [
 [project.scripts]
 gec-data = "gec_engine.cli:main"
 gec-train = "gec_engine.train.cli:main"
+gec-export = "gec_engine.export.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gec_engine"]

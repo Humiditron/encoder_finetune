@@ -4,6 +4,7 @@ __all__ = ["main"]
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 from gec_engine.train.config import TrainPathsConfig, load_train_config
@@ -50,4 +51,4 @@ def main(argv: list[str] | None = None) -> None:
     resume = Path(args.resume_from) if args.resume_from else None
 
     summaries = run_curriculum(cfg, resume_from=resume, only_stages=only_stages)
-    print(json.dumps([s.__dict__ for s in summaries], indent=2))
+    print(json.dumps([asdict(s) for s in summaries], indent=2))
