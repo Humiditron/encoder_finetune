@@ -28,4 +28,7 @@ uv run gec-data download --config configs/track_a_full.toml
 uv run gec-data prepare --config configs/track_a_full.toml
 ```
 
-See [Sub-200MB ONNX GEC Engine Spec.txt](docs/Sub-200MB%20ONNX%20GEC%20Engine%20Spec.txt) for the full architectural specification.
+## Specifications
+
+- [SPEC-WG-GEC-001 (Rev 0.3.0)](docs/specs/SPEC-WG-GEC-001.md) — System architecture, backbone trade-offs, Track A/B dataset licensing, 3-stage curriculum, and consolidated ratings.
+- [SPEC-WG-GEC-IMPL-001 (Rev 0.3.0)](docs/specs/SPEC-WG-GEC-IMPL-001.md) — Release bundle formats, ONNX Opset 18 tensor contract, tag decoding, IPC framing, measured 5600G latency, and reference runner.
