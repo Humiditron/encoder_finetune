@@ -11,9 +11,9 @@ dist/
 build/
 
 # Datasets, shards, checkpoints, and exported models (large binary artifacts)
-data/
-checkpoints/
-artifacts/
+/data/
+/checkpoints/
+/artifacts/
 *.parquet
 *.onnx
 *.onnx.data

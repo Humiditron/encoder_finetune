@@ -7,7 +7,7 @@ __all__ = [
 
 from dataclasses import dataclass
 
-from gec_engine.data.tagger import IGNORE_INDEX
+from gec_engine.train import IGNORE_INDEX
 
 
 @dataclass(frozen=True, slots=True)

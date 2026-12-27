@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
-from gec_engine.data.tagger import IGNORE_INDEX
+from gec_engine.train import IGNORE_INDEX
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

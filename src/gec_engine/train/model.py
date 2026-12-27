@@ -15,7 +15,7 @@ import torch
 from torch import Tensor, nn
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
-from gec_engine.data.tagger import IGNORE_INDEX
+from gec_engine.train import IGNORE_INDEX
 from gec_engine.train.config import ModelTrainConfig
 
 if TYPE_CHECKING:
