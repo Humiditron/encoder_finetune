@@ -400,7 +400,7 @@ class LocalGECEngine:
 
 ### 8.2 Normative References
 
-- `SPEC-WG-GEC-001` (Rev 0.2.0): Sub-200 MB Local English Spelling and Grammar Engine Specification ([Sub-200MB ONNX GEC Engine Spec.txt](file:///c:/Users/Matt/Documents/GitHub/encoder_finetune/docs/Sub-200MB%20ONNX%20GEC%20Engine%20Spec.txt)).
+- `SPEC-WG-GEC-001` (Rev 0.3.0): Sub-200 MB Local English Spelling and Grammar Engine Architectural Specification ([SPEC-WG-GEC-001.md](SPEC-WG-GEC-001.md)).
 - `SPEC-META-001` (Rev 1.1.0): Formal Technical Specification Blueprint.
 - `jhu-clsp/ettin-encoder-68m` (MIT License): ModernBERT-family 68M bidirectional English encoder.
 - Omelianchuk et al. (BEA 2020): *GECToR — Grammatical Error Correction: Tag, Not Rewrite*.
