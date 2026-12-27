@@ -1,5 +1,5 @@
-# SPEC-WG-GEC-001 (Rev 0.2.0) — Stage III Polish v2 (Confusable & Contraction Sharpening)
-# Resumes directly from final_best/ (~6 min on Colab L4, ~12 min on Free T4).
+# SPEC-WG-GEC-001 (Rev 0.3.0) — Stage III Polish v2 (Confusable & Contraction Sharpening)
+# Resumes directly from final_best/ (~7-8 min on Colab L4 BF16; ~48 min on Free T4 FP16).
 
 [model]
 backbone_model = "jhu-clsp/ettin-encoder-68m"

@@ -1,5 +1,5 @@
-# SPEC-WG-GEC-001 (Rev 0.2.0) — Phase B: 3-Stage Ettin-68M GECToR Curriculum
-# Designed for Google Colab Pro L4 (24 GB BF16, ~1.1 hr) or Free T4 (15 GB FP16, ~2.5 hr).
+# SPEC-WG-GEC-001 (Rev 0.3.0) — Phase B: 3-Stage Ettin-68M GECToR Curriculum
+# Empirically measured on Colab Pro L4 (24 GB BF16): ~5.4 hr total across Stages 0-III.
 
 [model]
 backbone_model = "jhu-clsp/ettin-encoder-68m"
