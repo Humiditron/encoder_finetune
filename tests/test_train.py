@@ -68,3 +68,44 @@ def test_colab_notebook_is_valid_json() -> None:
     nb = json.loads(Path("notebooks/train_colab.ipynb").read_text(encoding="utf-8"))
     assert nb["nbformat"] == 4
     assert len(nb["cells"]) >= 4
+
+
+def test_parquet_dataset_shuffle_buffer_swap_pop(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from transformers import AutoTokenizer
+
+    from gec_engine.train.dataset import DatasetOptions, ParquetGECDataset
+
+    fake_data = SimpleNamespace(get_worker_info=lambda: None)
+    fake_utils = SimpleNamespace(data=fake_data)
+    fake_torch = SimpleNamespace(utils=fake_utils)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch.utils", fake_utils)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch.utils.data", fake_data)  # type: ignore[attr-defined]
+
+    shard = tmp_path / "part-00000.parquet"
+    rows = [
+        {
+            "source_tokens": ["$START", "The", "cat", "sat", "."],
+            "tag_ids": [0, 0, 0, 0, 0],
+            "detect_ids": [0, 0, 0, 0, 0],
+        }
+        for _ in range(20)
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), shard)
+    tokenizer = AutoTokenizer.from_pretrained("jhu-clsp/ettin-encoder-68m")
+    ds = ParquetGECDataset(
+        [shard],
+        tokenizer,
+        options=DatasetOptions(
+            max_seq_len=32, shuffle=True, seed=0, shuffle_buffer_size=3
+        ),
+    )
+    items = list(ds)
+    assert len(items) == 20

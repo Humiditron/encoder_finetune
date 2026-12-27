@@ -185,8 +185,8 @@ class ParquetGECDataset:
             buffer.append(row)
             if len(buffer) >= self._shuffle_buffer_size:
                 idx = rng.randrange(len(buffer))
-                chosen = buffer[idx]
-                buffer[idx] = buffer.pop()
+                buffer[idx], buffer[-1] = buffer[-1], buffer[idx]
+                chosen = buffer.pop()
                 yield align_subword_labels(
                     self._tokenizer,
                     chosen["source_tokens"],
