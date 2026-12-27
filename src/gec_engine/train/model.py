@@ -1,5 +1,7 @@
 """Ettin-68M bidirectional encoder with FP32 dual GECToR edit & detect heads."""
 
+from __future__ import annotations
+
 __all__ = [
     "EttinGECToR",
     "GECToROutput",

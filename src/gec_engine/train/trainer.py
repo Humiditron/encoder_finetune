@@ -1,5 +1,7 @@
 """3-stage GECToR training orchestrator for Colab T4/L4/A100 and local GPUs."""
 
+from __future__ import annotations
+
 __all__ = [
     "StageRunSummary",
     "evaluate_model",

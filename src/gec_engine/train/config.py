@@ -1,5 +1,7 @@
 """Typed configuration models for Phase B 3-stage Ettin-68M fine-tuning."""
 
+from __future__ import annotations
+
 __all__ = [
     "ModelTrainConfig",
     "RuntimeTrainConfig",

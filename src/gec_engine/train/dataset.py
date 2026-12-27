@@ -1,5 +1,7 @@
 """Streaming Parquet GEC dataset, first-subword alignment, and dynamic collator."""
 
+from __future__ import annotations
+
 __all__ = [
     "EncodedExample",
     "GECDataCollator",
