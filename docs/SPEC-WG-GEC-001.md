@@ -128,13 +128,13 @@ flowchart LR
 | `VRAM_BUDGET` (`M_vram_max`) | `0` | `0 to 0 MiB` | Isolates Radeon RX 570 (`4 GB`) for compositor. |
 | `SESSION_IDLE_UNLOAD_SEC` (`t_unload`) | `300` | `60 to 600 s` | Exits worker cleanly so Windows reclaims 100% of working set. |
 | `INFERENCE_TIMEOUT_MS` (`t_infer_max`) | `250` | `50 to 500 ms` | Hard sub-second ceiling (`< 1000 ms`); timeout returns Stage 2 / raw text. |
-| `STAGE3_LATENCY_P95_128` (`t_p95_128`) | `62.09` *(measured 5600G)* | `45.42 (P50) to 66.21 (P99) ms` | Physical Ryzen 5 5600G (`100` runs, `4` threads); `4.0x` under `250 ms`. |
-| `STAGE3_LATENCY_P95_256` (`t_p95_256`) | `150.99` *(measured 5600G)* | `129.06 (P50) to 168.25 (P99) ms` | Physical Ryzen 5 5600G (`100` runs, `4` threads); `6.6x` under `1000 ms`. |
+| `STAGE3_LATENCY_P95_128` (`t_p95_128`) | `51.37` *(measured 5600G)* | `43.48 (P50) to 54.10 (P99) ms` | Physical Ryzen 5 5600G (`100` runs, `4` threads); `4.9x` under `250 ms`. |
+| `STAGE3_LATENCY_P95_256` (`t_p95_256`) | `100.39` *(measured 5600G)* | `88.42 (P50) to 104.31 (P99) ms` | Physical Ryzen 5 5600G (`100` runs, `4` threads); `10.0x` under `1000 ms`. |
 | `QUANT_REDUCE_RANGE` | `true` (7-bit `QUInt8`) | `bool` | Mandatory on non-VNNI AVX2 CPUs to prevent `VPMADDUBSW` saturation. |
 | `TAG_VOCAB_SIZE` (`V_tag`) | `5000` (incl. `$SPELL`, `$INFLECT`) | `2000 to 10000 tags` | `2.56M` FP32 head parameters at `d_model = 512`. |
-| `CALIBRATION_TEMP` (`T_cal`) | `2.0304` *(measured v1)* | `0.50 to 4.00` | Fitted post-quantization via NLL on `cal_val.parquet` (`0.2727` locked test NLL). |
-| `TAU_AUTO_CORRECT` (`tau_auto`) | `0.85` *(measured v1)* | `0.85 to 0.99` | Locked test precision `100.00%`, recall `59.40%`. |
-| `TAU_SUGGEST` (`tau_suggest`) | `0.40` *(measured v1)* | `0.40 to 0.84` | Locked test precision `99.66%`, recall `87.15%`. |
+| `CALIBRATION_TEMP` (`T_cal`) | `2.0023` *(measured v2)* | `0.50 to 4.00` | Fitted post-quantization via NLL on `cal_val.parquet` (`0.2967` locked test NLL). |
+| `TAU_AUTO_CORRECT` (`tau_auto`) | `0.85` *(measured v2)* | `0.85 to 0.99` | Locked test precision `100.00%`, recall `53.10%`. |
+| `TAU_SUGGEST` (`tau_suggest`) | `0.40` *(measured v2)* | `0.40 to 0.84` | Locked test precision `99.65%`, recall `86.40%`. |
 
 ---
 

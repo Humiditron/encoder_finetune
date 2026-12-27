@@ -16,7 +16,7 @@ This specification defines the concrete implementation contract, binary artifact
 
 | Rev | Date | Author | Summary |
 | :--- | :--- | :--- | :--- |
-| 0.3.0 | 2026-12-27 | Engine Team | Initial implementation blueprint populated with measured Track A Ettin-68M Selective-INT8 bundle size (`99.94 MB`), physical Ryzen 5 5600G latency (`62.09 ms` P95 at 128 tokens), and frozen Stage 4 calibration parameters (`T_cal = 2.0304`). |
+| 0.3.0 | 2026-12-27 | Engine Team | Initial implementation blueprint populated with measured Track A Ettin-68M Stage III v2 Selective-INT8 bundle size (`99.94 MB`), physical Ryzen 5 5600G latency (`51.37 ms` P95 at 128 tokens), and frozen Stage 4 calibration parameters (`T_cal = 2.0023`). |
 
 ---
 
@@ -198,15 +198,15 @@ Frame := [length: u32 little-endian (1..65536 B)] [json_utf8: length bytes]
 | `PROTECTED_TOKEN_ID` (`ID_prot`) | `50368` | `50368 to 50368` | Atomic `<PROTECTED>` ID in `tokenizer.json`; padded table `50432`. |
 | `INTRA_OP_THREADS` (`N_thr`) | `4` | `1 to 6 threads` | Leaves 2 physical cores on Ryzen 5 5600G for host UI responsiveness. |
 | `INFERENCE_TIMEOUT_MS` (`t_infer_max`) | `250` | `50 to 500 ms` | Hard sub-second ceiling (`< 1000 ms`); timeout falls back to Stage 2 / raw text. |
-| `LATENCY_P95_32` (`t_p95_32`) | `30.81` | `20.59 (P50) to 42.61 (P99) ms` | Measured on physical Ryzen 5 5600G (`100` steady-state runs, `threads=4`). |
-| `LATENCY_P95_64` (`t_p95_64`) | `43.33` | `32.17 (P50) to 45.05 (P99) ms` | Measured on physical Ryzen 5 5600G (`100` runs, `threads=4`). |
-| `LATENCY_P95_128` (`t_p95_128`) | `62.09` | `45.42 (P50) to 66.21 (P99) ms` | Measured on physical Ryzen 5 5600G (`4.0x` under `250 ms` budget). |
-| `LATENCY_P95_256` (`t_p95_256`) | `150.99` | `129.06 (P50) to 168.25 (P99) ms` | Measured on physical Ryzen 5 5600G (`6.6x` under `1000 ms` ceiling). |
-| `CALIBRATION_TEMP` (`T_cal`) | `2.0304` | `0.50 to 4.00` | Fitted via NLL on `cal_val.parquet`; locked test NLL = `0.2727`. |
+| `LATENCY_P95_32` (`t_p95_32`) | `15.99` | `13.01 (P50) to 17.73 (P99) ms` | Measured on physical Ryzen 5 5600G (`100` steady-state runs, `threads=4`). |
+| `LATENCY_P95_64` (`t_p95_64`) | `28.52` | `22.35 (P50) to 30.67 (P99) ms` | Measured on physical Ryzen 5 5600G (`100` runs, `threads=4`). |
+| `LATENCY_P95_128` (`t_p95_128`) | `51.37` | `43.48 (P50) to 54.10 (P99) ms` | Measured on physical Ryzen 5 5600G (`4.9x` under `250 ms` budget). |
+| `LATENCY_P95_256` (`t_p95_256`) | `100.39` | `88.42 (P50) to 104.31 (P99) ms` | Measured on physical Ryzen 5 5600G (`10.0x` under `1000 ms` ceiling). |
+| `CALIBRATION_TEMP` (`T_cal`) | `2.0023` | `0.50 to 4.00` | Fitted via NLL on `cal_val.parquet`; locked test NLL = `0.2967`. |
 | `KEEP_BIAS` (`b_keep`) | `0.0` | `0.00 to 0.50` | Grid-searched on quantized INT8 `cal_val.parquet` logits. |
 | `MIN_ERROR_PROB` (`p_min`) | `0.30` | `0.30 to 0.70` | Minimum calibrated `P_edit` to emit any edit proposal. |
-| `TAU_AUTO_CORRECT` (`tau_auto`) | `0.85` | `0.85 to 0.99` | Locked test precision = `100.00%`, recall = `59.40%`. |
-| `TAU_SUGGEST` (`tau_suggest`) | `0.40` | `0.40 to 0.84` | Locked test precision = `99.66%`, recall = `87.15%`. |
+| `TAU_AUTO_CORRECT` (`tau_auto`) | `0.85` | `0.85 to 0.99` | Locked test precision = `100.00%`, recall = `53.10%`. |
+| `TAU_SUGGEST` (`tau_suggest`) | `0.40` | `0.40 to 0.84` | Locked test precision = `99.65%`, recall = `86.40%`. |
 | `IDLE_RSS_LIMIT` (`M_idle_max`) | `<= 65` | `0 to 65 MiB` | Host RSS with worker exited (`0 MiB` worker RAM). |
 | `ACTIVE_WORKER_RAM` (`M_active_max`) | `TBD` | `TBD to 512 MiB` | Measure peak working set during Gate 4 Windows 11 soak test. |
 | `COLD_WORKER_SPAWN_MS` (`t_spawn`) | `TBD` | `TBD ms` | Measure one-time cold process + `.onnx` load latency on target SSD. |
