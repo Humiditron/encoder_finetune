@@ -131,6 +131,20 @@ class BatchPrepareOptions:
     seed: int = 2026
 
 
+def _is_clean_batch_candidate(text: str) -> bool:
+    """Reject all-lower, ALL_CAPS, escaped-quote, or malformed fragment inputs."""
+    if not text or not any(ch.isalpha() for ch in text):
+        return False
+    if text.islower() or text.isupper():
+        return False
+    if '\\"' in text or "\\'" in text or "\\\\" in text:
+        return False
+    first = text.lstrip('"\'(')
+    if not first or not (first[0].isupper() or first.startswith("<PROTECTED>")):
+        return False
+    return text[-1] in '.!?"\''
+
+
 def prepare_batch_requests(
     sentences: Iterable[str],
     output_dir: Path,
@@ -171,6 +185,8 @@ def prepare_batch_requests(
         if len(selected) >= options.target_sentences:
             break
         cleaned = normalize_text(raw)
+        if not _is_clean_batch_candidate(cleaned):
+            continue
         words = tokenize_words(cleaned)
         if not (_MIN_BATCH_WORDS <= len(words) <= _MAX_BATCH_WORDS):
             continue

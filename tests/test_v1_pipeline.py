@@ -134,6 +134,9 @@ def test_structural_v1_f1_f3_f4_and_parenthetical_guard() -> None:
 
 def test_gemini_batch_prepare_and_ingest_roundtrip(tmp_path: Path) -> None:
     sents = [
+        "this is all lowercase junk that must be filtered out.",
+        "THIS IS ALL CAPS JUNK THAT MUST BE FILTERED OUT.",
+        'Literal \\"escaped\\" quote junk must be filtered out.',
         "The team of engineers are deploying the local engine today.",
         "Their going to review the benchmark numbers in the morning.",
     ]
