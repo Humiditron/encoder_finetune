@@ -10,6 +10,7 @@ from pathlib import Path
 import duckdb
 
 from gec_engine.config import load_config
+from gec_engine.data.assemble_v1 import assemble_v1_dataset
 from gec_engine.data.download import (
     download_c4_200m,
     download_fineweb_edu_shards,
@@ -26,8 +27,10 @@ from gec_engine.data.gemini_batch import (
     DEFAULT_GEMINI_BATCH_MODEL,
     BatchPrepareOptions,
     BatchQueueOptions,
+    archive_batch_outputs,
     ingest_batch_output_jsonl,
     prepare_batch_requests,
+    restage_distilled_ascii,
     run_batch_queue,
     submit_gemini_batch,
     watch_gemini_batch,
@@ -123,6 +126,41 @@ def _cmd_batch_submit(args: argparse.Namespace) -> None:
         display_name=args.display_name,
     )
     print(json.dumps(result, indent=2))
+
+
+def _cmd_restage_distilled(args: argparse.Namespace) -> None:
+    """Re-clean and re-filter raw Gemini outputs into pure-ASCII staged Parquet."""
+    cfg = load_config(Path(args.config))
+    summary = restage_distilled_ascii(
+        Path(args.batch_dir),
+        Path(args.output_dir),
+        cfg,
+        max_word_edits=args.max_word_edits,
+    )
+    print(json.dumps(summary, indent=2))
+
+
+def _cmd_archive_distilled(args: argparse.Namespace) -> None:
+    """Archive all paid Gemini outputs (accepted + rejected) to Parquet and CSV."""
+    cfg = load_config(Path(args.config))
+    summary = archive_batch_outputs(
+        Path(args.batch_dir),
+        Path(args.output_parquet),
+        cfg,
+        output_csv=Path(args.output_csv) if args.output_csv else None,
+    )
+    print(json.dumps(summary, indent=2))
+
+
+def _cmd_assemble_v1(args: argparse.Namespace) -> None:
+    """Assemble clean v1.0.0 Stage I-III Parquet shards and 5k vocab v2."""
+    cfg = load_config(Path(args.config))
+    summary = assemble_v1_dataset(
+        cfg,
+        supplement_errorful=args.supplement_errorful,
+        stage3_total=args.stage3_total,
+    )
+    print(json.dumps(asdict(summary), indent=2))
 
 
 def _cmd_batch_run_all(args: argparse.Namespace) -> None:
@@ -302,6 +340,39 @@ def _add_batch_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bs.add_argument("--model", default=DEFAULT_GEMINI_BATCH_MODEL)
     p_bs.add_argument("--display-name", default="gec-v1-distill")
     p_bs.set_defaults(func=_cmd_batch_submit)
+
+    p_rs = sub.add_parser(
+        "restage-distilled",
+        help="Re-clean and re-filter all raw Gemini outputs into pure-ASCII staged Parquet.",
+    )
+    p_rs.add_argument("--config", default="configs/track_a_full.toml")
+    p_rs.add_argument("--batch-dir", default="data/batch")
+    p_rs.add_argument("--output-dir", default="data/staged_ascii/distilled")
+    p_rs.add_argument("--max-word-edits", type=int, default=5)
+    p_rs.set_defaults(func=_cmd_restage_distilled)
+
+    p_arch = sub.add_parser(
+        "archive-distilled",
+        help="Archive all paid Gemini Batch outputs (accepted + rejected) to zstd Parquet.",
+    )
+    p_arch.add_argument("--config", default="configs/track_a_full.toml")
+    p_arch.add_argument("--batch-dir", default="data/batch")
+    p_arch.add_argument(
+        "--output-parquet", default="data/archive/gemini_distilled_archive.parquet"
+    )
+    p_arch.add_argument(
+        "--output-csv", default="data/archive/gemini_distilled_archive.csv"
+    )
+    p_arch.set_defaults(func=_cmd_archive_distilled)
+
+    p_av1 = sub.add_parser(
+        "assemble-v1",
+        help="Assemble v1.0.0 Stage I-III shards + clean vocab v2 from Stage I + Gemini distilled.",
+    )
+    p_av1.add_argument("--config", default="configs/track_a_full.toml")
+    p_av1.add_argument("--supplement-errorful", type=int, default=150_000)
+    p_av1.add_argument("--stage3-total", type=int, default=120_000)
+    p_av1.set_defaults(func=_cmd_assemble_v1)
 
     p_bra = sub.add_parser(
         "batch-run-all",

@@ -24,49 +24,77 @@ _WORD_PUNCT_RE = re.compile(r"<PROTECTED>|[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*|[^\w\s]
 
 _TYPOGRAPHIC_MAP = str.maketrans(
     {
-        "\u2018": "'",   # left single quotation mark
-        "\u2019": "'",   # right single quotation mark / curly apostrophe
-        "\u201a": "'",   # single low-9 quotation mark
-        "\u201b": "'",   # single high-reversed-9 quotation mark
-        "\u201c": '"',   # left double quotation mark
-        "\u201d": '"',   # right double quotation mark
-        "\u201e": '"',   # double low-9 quotation mark
-        "\u201f": '"',   # double high-reversed-9 quotation mark
-        "\u2010": "-",   # hyphen
-        "\u2011": "-",   # non-breaking hyphen
-        "\u2012": "-",   # figure dash
-        "\u2013": "-",   # en dash
-        "\u2014": "-",   # em dash
-        "\u2015": "-",   # horizontal bar
-        "\u2212": "-",   # minus sign
-        "\u2026": "...", # horizontal ellipsis
-        "\u00a0": " ",   # non-breaking space
-        "\u2009": " ",   # thin space
-        "\u202f": " ",   # narrow no-break space
-        "\u205f": " ",   # medium mathematical space
-        "\u3000": " ",   # ideographic space
-        "\u200b": "",    # zero-width space
-        "\u200c": "",    # zero-width non-joiner
-        "\u200d": "",    # zero-width joiner
-        "\ufeff": "",    # UTF-8 BOM / zero-width no-break space
-        "\u00ad": "",    # soft hyphen
+        "\u2018": "'",    # left single quotation mark
+        "\u2019": "'",    # right single quotation mark / curly apostrophe
+        "\u201a": "'",    # single low-9 quotation mark
+        "\u201b": "'",    # single high-reversed-9 quotation mark
+        "\u2032": "'",    # prime
+        "\u201c": '"',    # left double quotation mark
+        "\u201d": '"',    # right double quotation mark
+        "\u201e": '"',    # double low-9 quotation mark
+        "\u201f": '"',    # double high-reversed-9 quotation mark
+        "\u00ab": '"',    # left guillemet
+        "\u00bb": '"',    # right guillemet
+        "\u2033": '"',    # double prime
+        "\u2010": "-",    # hyphen
+        "\u2011": "-",    # non-breaking hyphen
+        "\u2012": "-",    # figure dash
+        "\u2013": "-",    # en dash
+        "\u2014": "-",    # em dash
+        "\u2015": "-",    # horizontal bar
+        "\u2212": "-",    # minus sign
+        "\u2022": "-",    # bullet
+        "\u00b7": "-",    # middle dot
+        "\u30fb": "-",    # katakana middle dot
+        "\u2026": "...",  # horizontal ellipsis
+        "\u2116": "No.",  # numero sign
+        "\u00bd": "1/2",  # vulgar fraction 1/2
+        "\u00bc": "1/4",  # vulgar fraction 1/4
+        "\u00be": "3/4",  # vulgar fraction 3/4
+        "\u00a3": "GBP ", # pound sign
+        "\u20ac": "EUR ", # euro sign
+        "\u00b0": " deg", # degree sign
+        "\u00a9": "",     # copyright
+        "\u00ae": "",     # registered
+        "\u2122": "",     # trademark
+        "\u00a0": " ",    # non-breaking space
+        "\u2009": " ",    # thin space
+        "\u202f": " ",    # narrow no-break space
+        "\u205f": " ",    # medium mathematical space
+        "\u3000": " ",    # ideographic space
+        "\u200b": "",     # zero-width space
+        "\u200c": "",     # zero-width non-joiner
+        "\u200d": "",     # zero-width joiner
+        "\ufeff": "",     # UTF-8 BOM
+        "\u00ad": "",     # soft hyphen
+        # Cyrillic homoglyphs masquerading as Latin letters in web text
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+        "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i",
+        "\u0410": "A", "\u0412": "B", "\u0415": "E", "\u041a": "K",
+        "\u041c": "M", "\u041d": "H", "\u041e": "O", "\u0420": "P",
+        "\u0421": "C", "\u0422": "T", "\u0425": "X",
     }
 )
 
 
 def normalize_text(text: str) -> str:
-    """Recompose Unicode to NFC and fold typographic punctuation to ASCII.
+    """Fold all Unicode / extended-ASCII characters into clean 7-bit printable ASCII.
+
+    Translates typographic punctuation, web symbols (e.g. ``№ -> No.``), and
+    Cyrillic homoglyphs, decomposes accented Latin letters via ``NFKD``
+    (e.g. ``café -> cafe``), strips remaining non-ASCII/control bytes, and
+    collapses whitespace.
 
     Args:
-        text: Raw input string potentially containing curly quotes, dashes,
-            non-breaking spaces, zero-width chars, or NFD combining marks.
+        text: Raw input string.
 
     Returns:
-        NFC-recomposed string with normalized ASCII punctuation and whitespace.
+        Pure 7-bit ASCII string (``result.isascii() == True``).
     """
-    recomposed = unicodedata.normalize("NFC", text)
-    folded = recomposed.translate(_TYPOGRAPHIC_MAP)
-    return _WHITESPACE_RE.sub(" ", folded).strip()
+    folded = text.translate(_TYPOGRAPHIC_MAP)
+    ascii_only = unicodedata.normalize("NFKD", folded).encode("ascii", "ignore").decode("ascii")
+    printable = "".join(ch if (ch == " " or " " <= ch <= "~") else " " for ch in ascii_only)
+    return _WHITESPACE_RE.sub(" ", printable).strip()
 
 
 @dataclass(frozen=True, slots=True)

@@ -152,6 +152,15 @@ def test_gemini_batch_prepare_and_ingest_roundtrip(tmp_path: Path) -> None:
     )
     assert prep.sentence_count == 2
     assert prep.request_count == 1
+    first_req = json.loads(
+        (tmp_path / "batch" / "stream1a_distill_requests.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
+    )
+    gen_cfg = first_req["request"]["generationConfig"]
+    assert gen_cfg["thinkingConfig"]["thinkingLevel"] == "MINIMAL"
+    assert gen_cfg["maxOutputTokens"] == 4096
+    assert "temperature" not in gen_cfg
 
     # Simulate Gemini Batch output JSONL
     out_jsonl = tmp_path / "batch" / "out.jsonl"

@@ -3,8 +3,10 @@ from gec_engine.data.hygiene import evaluate_pair, normalize_text
 
 
 def test_normalize_text_nfc_and_typographic_folding() -> None:
-    raw = "\u201cThey\u2019re\u201d\u00a0using\u200b cafe\u0301 \u2014 wait\u2026"
-    assert normalize_text(raw) == '"They\'re" using caf\u00e9 - wait...'
+    raw = "\u201cThey\u2019re\u201d\u00a0using\u200b cafe\u0301 \u2116 5 \u2014 wait\u2026 \u0435xtra"
+    cleaned = normalize_text(raw)
+    assert cleaned == '"They\'re" using cafe No. 5 - wait... extra'
+    assert cleaned.isascii()
 
 
 def test_hygiene_accepts_minimal_edit() -> None:

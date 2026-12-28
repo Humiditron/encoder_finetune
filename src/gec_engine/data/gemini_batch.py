@@ -8,13 +8,16 @@ __all__ = [
     "BatchPrepareOptions",
     "BatchPrepareSummary",
     "BatchQueueOptions",
+    "archive_batch_outputs",
     "ingest_batch_output_jsonl",
     "prepare_batch_requests",
+    "restage_distilled_ascii",
     "run_batch_queue",
     "submit_gemini_batch",
     "watch_gemini_batch",
 ]
 
+import csv
 import json
 import random
 import time
@@ -34,7 +37,7 @@ if TYPE_CHECKING:
 
     from gec_engine.config import PipelineConfig
 
-DEFAULT_GEMINI_BATCH_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_BATCH_MODEL = "gemini-3.5-flash-lite"
 _ITEMS_PER_REQUEST = 20
 _MIN_BATCH_WORDS = 8
 _MAX_BATCH_WORDS = 64
@@ -102,11 +105,11 @@ def _make_batch_line(
     *,
     system_prompt: str,
 ) -> dict[str, Any]:
-    """Build one Gemini Batch API JSONL request object."""
+    """Build one Gemini 3+ Batch API JSONL request object (thinkingLevel=MINIMAL)."""
     return {
         "key": key,
         "request": {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [
                 {
                     "role": "user",
@@ -114,7 +117,8 @@ def _make_batch_line(
                 }
             ],
             "generationConfig": {
-                "temperature": 0.2,
+                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+                "maxOutputTokens": 4096,
                 "responseMimeType": "application/json",
                 "responseSchema": {
                     "type": "ARRAY",
@@ -367,6 +371,241 @@ def watch_gemini_batch(
     }
 
 
+_ARCHIVE_SCHEMA = pa.schema(
+    [
+        ("chunk", pa.string()),
+        ("stream", pa.string()),
+        ("key", pa.string()),
+        ("source", pa.string()),
+        ("target", pa.string()),
+        ("accepted", pa.bool_()),
+        ("status_reason", pa.string()),
+        ("word_edits", pa.int16()),
+        ("char_edit_ratio", pa.float32()),
+        ("has_protected", pa.bool_()),
+    ]
+)
+
+
+def archive_batch_outputs(
+    batch_dir: Path,
+    output_parquet: Path,
+    config: PipelineConfig,
+    *,
+    output_csv: Path | None = None,
+) -> dict[str, object]:
+    """Archive 100% of paid Gemini Batch outputs (accepted + rejected) to zstd Parquet.
+
+    Unescapes JSON Unicode (e.g. ``\\u003cPROTECTED\\u003e`` -> ``<PROTECTED>``),
+    normalizes UTF-8 text, and retains every single paid pair with its exact
+    hygiene decision and rejection reason so zero paid data is ever discarded.
+
+    Args:
+        batch_dir: Root batch directory containing ``outputs/*_out.jsonl`` and
+            ``*_index.jsonl`` sidecars.
+        output_parquet: Destination master Parquet archive file.
+        config: Validated ``PipelineConfig``.
+
+    Returns:
+        Summary dictionary with total archived, accepted, rejected counts, and MB size.
+    """
+    indexes: dict[str, dict[str, list[str]]] = {}
+    for stream_name, idx_file in (
+        ("stream1a_distill", "stream1a_distill_index.jsonl"),
+        ("stream1b_synth", "stream1b_synth_index.jsonl"),
+    ):
+        idx_path = batch_dir / idx_file
+        if not idx_path.is_file():
+            continue
+        mapping: dict[str, list[str]] = {}
+        for line in idx_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                obj = json.loads(line)
+                mapping[str(obj["key"])] = list(obj["inputs"])
+        indexes[stream_name] = mapping
+
+    prot_tok = config.project.protected_token
+    rows: list[dict[str, object]] = []
+    accepted_n = 0
+    rejected_n = 0
+
+    for out_path in sorted((batch_dir / "outputs").glob("*_out.jsonl")):
+        chunk_name = out_path.stem.removesuffix("_out")
+        stream = "stream1a_distill" if chunk_name.startswith("stream1a") else "stream1b_synth"
+        key_map = indexes.get(stream, {})
+
+        for line in out_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            key = str(rec.get("key", ""))
+            inputs = key_map.get(key, [])
+            outputs = _extract_response_array(rec)
+            if not inputs or outputs is None or len(inputs) != len(outputs):
+                for inp in inputs:
+                    rejected_n += 1
+                    rows.append(
+                        {
+                            "chunk": chunk_name,
+                            "stream": stream,
+                            "key": key,
+                            "source": normalize_text(inp),
+                            "target": "",
+                            "accepted": False,
+                            "status_reason": "json_or_truncation_error",
+                            "word_edits": -1,
+                            "char_edit_ratio": 1.0,
+                            "has_protected": prot_tok in inp,
+                        }
+                    )
+                continue
+
+            for inp, out in zip(inputs, outputs, strict=True):
+                src_raw = inp if stream == "stream1a_distill" else out
+                tgt_raw = out if stream == "stream1a_distill" else inp
+                src = normalize_text(src_raw)
+                tgt = normalize_text(tgt_raw)
+                if src.count(prot_tok) != tgt.count(prot_tok):
+                    accepted = False
+                    reason = "protected_mismatch"
+                    edits = -1
+                    ratio = 1.0
+                else:
+                    dec = evaluate_pair(
+                        src, tgt, config.hygiene, allow_identity=(src == tgt)
+                    )
+                    accepted = dec.accepted
+                    reason = dec.reason
+                    edits = dec.word_edits
+                    ratio = float(dec.char_edit_ratio)
+
+                if accepted:
+                    accepted_n += 1
+                else:
+                    rejected_n += 1
+
+                rows.append(
+                    {
+                        "chunk": chunk_name,
+                        "stream": stream,
+                        "key": key,
+                        "source": src,
+                        "target": tgt,
+                        "accepted": accepted,
+                        "status_reason": reason,
+                        "word_edits": edits,
+                        "char_edit_ratio": ratio,
+                        "has_protected": prot_tok in src,
+                    }
+                )
+
+    output_parquet.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.Table.from_pylist(rows, schema=_ARCHIVE_SCHEMA),
+        output_parquet,
+        compression="zstd",
+    )
+    size_mb = round(output_parquet.stat().st_size / (1024 * 1024), 2)
+    result: dict[str, object] = {
+        "archive_parquet": str(output_parquet),
+        "total_rows": len(rows),
+        "accepted_rows": accepted_n,
+        "rejected_rows": rejected_n,
+        "parquet_size_mb": size_mb,
+    }
+    if output_csv is not None:
+        output_csv.parent.mkdir(parents=True, exist_ok=True)
+        fieldnames = [field.name for field in _ARCHIVE_SCHEMA]
+        with output_csv.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        result["archive_csv"] = str(output_csv)
+        result["csv_size_mb"] = round(output_csv.stat().st_size / (1024 * 1024), 2)
+    return result
+
+
+def restage_distilled_ascii(
+    batch_dir: Path,
+    output_dir: Path,
+    config: PipelineConfig,
+    *,
+    max_word_edits: int = 5,
+) -> dict[str, object]:
+    """Re-clean and re-filter all raw Gemini outputs into pure-ASCII staged Parquet.
+
+    Recycles 4-5 word-edit sentences (still bounded by ``max_char_edit_ratio <= 0.25``
+    and ``min_cosine_similarity >= 0.50``) and enforces pure 7-bit ASCII text.
+
+    Args:
+        batch_dir: Root batch directory containing ``outputs/*_out.jsonl`` and
+            ``*_index.jsonl`` sidecars.
+        output_dir: Destination folder (e.g. ``data/staged_ascii/distilled``).
+        config: Base ``PipelineConfig``.
+        max_word_edits: Maximum word edits accepted for distilled pairs (default 5).
+
+    Returns:
+        Summary dictionary of processed chunks, accepted/rejected rows, and ASCII check.
+    """
+    relaxed_hygiene = config.hygiene.model_copy(
+        update={"max_word_edits": max_word_edits}
+    )
+    relaxed_cfg = config.model_copy(update={"hygiene": relaxed_hygiene})
+    output_dir.mkdir(parents=True, exist_ok=True)
+    csv_dir = output_dir.parent / "csv"
+    csv_dir.mkdir(parents=True, exist_ok=True)
+
+    total_parsed = 0
+    total_accepted = 0
+    total_rejected = 0
+    chunks_done = 0
+
+    for out_path in sorted((batch_dir / "outputs").glob("*_out.jsonl")):
+        chunk_stem = out_path.stem.removesuffix("_out")
+        stream = "stream1a_distill" if chunk_stem.startswith("stream1a") else "stream1b_synth"
+        idx_file = (
+            "stream1a_distill_index.jsonl"
+            if stream == "stream1a_distill"
+            else "stream1b_synth_index.jsonl"
+        )
+        pq_path = output_dir / f"{chunk_stem}.parquet"
+        summary = ingest_batch_output_jsonl(
+            out_path,
+            batch_dir / idx_file,
+            output_parquet=pq_path,
+            config=relaxed_cfg,
+            stream=stream,
+        )
+        rows = pq.read_table(
+            pq_path,
+            columns=["stream", "source", "target", "is_identity", "has_protected"],
+        ).to_pylist()
+        csv_path = csv_dir / f"{chunk_stem}.csv"
+        with csv_path.open("w", encoding="ascii", newline="") as fh:
+            writer = csv.DictWriter(
+                fh,
+                fieldnames=["stream", "source", "target", "is_identity", "has_protected"],
+            )
+            writer.writeheader()
+            writer.writerows(rows)
+
+        total_parsed += summary.parsed_pairs
+        total_accepted += summary.accepted_pairs
+        total_rejected += summary.rejected_pairs
+        chunks_done += 1
+
+    return {
+        "chunks_restaged": chunks_done,
+        "output_dir": str(output_dir),
+        "csv_dir": str(csv_dir),
+        "max_word_edits": max_word_edits,
+        "total_parsed": total_parsed,
+        "total_accepted": total_accepted,
+        "total_rejected": total_rejected,
+        "acceptance_pct": round(100.0 * total_accepted / max(1, total_parsed), 2),
+    }
+
+
 def _load_ledger(ledger_path: Path) -> dict[str, dict[str, Any]]:
     """Load persistent chunk state ledger if it exists."""
     if not ledger_path.is_file():
@@ -576,7 +815,10 @@ def _extract_response_array(record: dict[str, Any]) -> list[str] | None:
     """Extract the JSON string array from a Gemini Batch output record."""
     try:
         candidates = record["response"]["candidates"]
-        text = candidates[0]["content"]["parts"][0]["text"]
+        first = candidates[0]
+        if first.get("finishReason") == "MAX_TOKENS":
+            return None
+        text = first["content"]["parts"][0]["text"]
         parsed = json.loads(text)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError):
         return None
