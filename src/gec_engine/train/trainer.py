@@ -301,6 +301,7 @@ def _run_single_stage(
         trainable_params,
         lr=stage_cfg.learning_rate,
         weight_decay=config.runtime.weight_decay,
+        fused=(device.type == "cuda"),
     )
     stage_dir = config.paths.output_dir / stage_name
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -331,13 +332,16 @@ def _run_single_stage(
 
     model.train()
     optimizer.zero_grad(set_to_none=True)
+    nw = config.runtime.num_workers
     for epoch in range(stage_cfg.epochs):
         train_ds.set_epoch(epoch)
         train_loader: DataLoader[Any] = DataLoader(
             _TorchIterableWrapper(train_ds),
             batch_size=micro_bs,
-            num_workers=config.runtime.num_workers,
+            num_workers=nw,
             pin_memory=(device.type == "cuda"),
+            persistent_workers=(nw > 0),
+            prefetch_factor=(4 if nw > 0 else None),
             collate_fn=collator,
         )
         for batch in train_loader:
@@ -390,6 +394,9 @@ def run_curriculum(
     """
     torch.manual_seed(config.runtime.seed)
     device, _, _ = _select_device_and_dtype()
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
 
     tokenizer, padded_vocab = prepare_ettin_tokenizer(
         config.model.backbone_model,

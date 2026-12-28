@@ -1,28 +1,38 @@
-"""GECToR word-level edit alignment, 5k tag vocabulary, and Ettin subword checks."""
+"""GECToR v1.0.0 directional aligner, Round-Trip Decode Gate, and 5k tag vocabulary."""
+
+from __future__ import annotations
 
 __all__ = [
     "DETECT_EDIT_ID",
     "DETECT_KEEP_ID",
     "IGNORE_INDEX",
+    "PINNED_CONFUSABLE_TAGS",
+    "RESERVED_INFLECT_MAP",
     "RESERVED_TAGS",
     "START_TOKEN",
     "AlignedSentence",
     "TagVocabulary",
     "TokenizerCheckReport",
     "align_sentence_pair",
+    "decode_gec_tag",
+    "preserve_query_casing",
     "verify_ettin_tokenizer",
+    "verify_round_trip_tag",
 ]
 
 import json
 import math
-from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import lemminflect
 from rapidfuzz.distance import Levenshtein
 
 from gec_engine.data.hygiene import tokenize_words
+
+if TYPE_CHECKING:
+    from collections import Counter
+    from pathlib import Path
 
 START_TOKEN = "$START"
 IGNORE_INDEX = -100
@@ -33,6 +43,97 @@ TAG_KEEP = "$KEEP"
 TAG_DELETE = "$DELETE"
 TAG_SPELL = "$SPELL"
 TAG_INFLECT = "$INFLECT"
+
+RESERVED_INFLECT_MAP: dict[str, tuple[str, str]] = {
+    "$INFLECT_NN": ("NOUN", "NN"),
+    "$INFLECT_NNS": ("NOUN", "NNS"),
+    "$INFLECT_VB": ("VERB", "VB"),
+    "$INFLECT_VBD": ("VERB", "VBD"),
+    "$INFLECT_VBG": ("VERB", "VBG"),
+    "$INFLECT_VBN": ("VERB", "VBN"),
+    "$INFLECT_VBP": ("VERB", "VBP"),
+    "$INFLECT_VBZ": ("VERB", "VBZ"),
+    "$INFLECT_JJ": ("ADJ", "JJ"),
+    "$INFLECT_JJR": ("ADJ", "JJR"),
+    "$INFLECT_JJS": ("ADJ", "JJS"),
+}
+
+# Pinned bidirectional confusable & high-value punctuation tags (lowercase, case-inheriting at decode).
+PINNED_CONFUSABLE_TAGS: tuple[str, ...] = (
+    "$REPLACE_;",
+    "$REPLACE_affect",
+    "$REPLACE_effect",
+    "$REPLACE_complement",
+    "$REPLACE_compliment",
+    "$REPLACE_principle",
+    "$REPLACE_principal",
+    "$REPLACE_stationery",
+    "$REPLACE_stationary",
+    "$REPLACE_whether",
+    "$REPLACE_weather",
+    "$REPLACE_there",
+    "$REPLACE_their",
+    "$REPLACE_they're",
+    "$REPLACE_elicit",
+    "$REPLACE_illicit",
+    "$REPLACE_ensure",
+    "$REPLACE_insure",
+    "$REPLACE_its",
+    "$REPLACE_it's",
+    "$REPLACE_your",
+    "$REPLACE_you're",
+    "$REPLACE_then",
+    "$REPLACE_than",
+    "$REPLACE_to",
+    "$REPLACE_too",
+    "$REPLACE_two",
+    "$REPLACE_accept",
+    "$REPLACE_except",
+    "$REPLACE_lose",
+    "$REPLACE_loose",
+    "$REPLACE_whose",
+    "$REPLACE_who's",
+    "$REPLACE_advice",
+    "$REPLACE_advise",
+    "$REPLACE_breath",
+    "$REPLACE_breathe",
+    "$REPLACE_passed",
+    "$REPLACE_past",
+    "$REPLACE_peace",
+    "$REPLACE_piece",
+    "$REPLACE_fewer",
+    "$REPLACE_less",
+    "$REPLACE_cite",
+    "$REPLACE_site",
+    "$REPLACE_sight",
+    "$REPLACE_council",
+    "$REPLACE_counsel",
+    "$REPLACE_who",
+    "$REPLACE_whom",
+    "$REPLACE_lay",
+    "$REPLACE_lie",
+    "$REPLACE_farther",
+    "$REPLACE_further",
+    "$REPLACE_desert",
+    "$REPLACE_dessert",
+    "$REPLACE_allusion",
+    "$REPLACE_illusion",
+    "$REPLACE_discreet",
+    "$REPLACE_discrete",
+    "$REPLACE_eminent",
+    "$REPLACE_imminent",
+    "$REPLACE_prescribe",
+    "$REPLACE_proscribe",
+    "$REPLACE_altar",
+    "$REPLACE_alter",
+    "$REPLACE_capital",
+    "$REPLACE_capitol",
+    "$REPLACE_coarse",
+    "$REPLACE_course",
+    "$REPLACE_everyday",
+    "$REPLACE_historic",
+    "$REPLACE_historical",
+)
 
 RESERVED_TAGS: tuple[str, ...] = (
     TAG_KEEP,
@@ -53,7 +154,11 @@ RESERVED_TAGS: tuple[str, ...] = (
     "$INFLECT_JJ",
     "$INFLECT_JJR",
     "$INFLECT_JJS",
+    *PINNED_CONFUSABLE_TAGS,
 )
+
+# Standard English words whose sentence-initial Titlecase should fold to lowercase $REPLACE_*.
+_PRONOUN_KEEP_UPPER: frozenset[str] = frozenset({"I", "I'm", "I've", "I'll", "I'd"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +184,85 @@ class TokenizerCheckReport:
     subword_alignment_ok: bool
 
 
+def preserve_query_casing(source: str, target: str) -> str:
+    """Mirror Rust ``gec_text::preserve_query_casing`` for lowercase ``$REPLACE_*`` tags.
+
+    Args:
+        source: Original surface token in the input sentence.
+        target: Candidate replacement string.
+
+    Returns:
+        Replacement with source casing inherited when ``target`` is all-lowercase.
+    """
+    if not target or not target.islower():
+        return target
+    if source.isupper() and len(source) > 1:
+        return target.upper()
+    if source[:1].isupper() and source[1:].islower():
+        return target[:1].upper() + target[1:]
+    return target
+
+
+def _decode_inflect_tag(source_word: str, tag: str) -> str | None:
+    """Apply a directional ``$INFLECT_*`` tag using ``lemminflect``."""
+    upos, penn_tag = RESERVED_INFLECT_MAP[tag]
+    lemmas = lemminflect.getAllLemmas(source_word.lower()).get(upos)
+    if not lemmas:
+        return None
+    forms = lemminflect.getInflection(lemmas[0], tag=penn_tag)
+    if not forms:
+        return None
+    return preserve_query_casing(source_word, forms[0])
+
+
+def decode_gec_tag(source_word: str, tag: str) -> str | None:
+    """Deterministic Python mirror of Rust ``gec_text::decode_gec_tag``.
+
+    Args:
+        source_word: Input surface word.
+        tag: GECToR edit tag string.
+
+    Returns:
+        Decoded target surface string, or ``None`` if the tag cannot be applied.
+    """
+    result: str | None = None
+    if tag == TAG_KEEP:
+        result = source_word
+    elif tag == TAG_DELETE:
+        result = ""
+    elif tag.startswith("$REPLACE_"):
+        result = preserve_query_casing(source_word, tag.removeprefix("$REPLACE_"))
+    elif tag == "$TRANSFORM_CASE_CAPITAL":
+        result = source_word[:1].upper() + source_word[1:].lower()
+    elif tag == "$TRANSFORM_CASE_LOWER":
+        result = source_word.lower()
+    elif tag == "$TRANSFORM_CASE_UPPER":
+        result = source_word.upper()
+    elif tag in RESERVED_INFLECT_MAP:
+        result = _decode_inflect_tag(source_word, tag)
+    return result
+
+
+def verify_round_trip_tag(
+    source_word: str,
+    tag: str,
+    expected_target: str,
+) -> bool:
+    """Verify that applying ``tag`` to ``source_word`` reconstructs ``expected_target``.
+
+    Args:
+        source_word: Original surface word.
+        tag: Proposed GECToR edit tag.
+        expected_target: Ground-truth target word.
+
+    Returns:
+        True if the tag round-trips verbatim (or is a deferred ``$SPELL``/``$APPEND_*`` tag).
+    """
+    if tag in {TAG_SPELL, TAG_INFLECT} or tag.startswith("$APPEND_"):
+        return True
+    return decode_gec_tag(source_word, tag) == expected_target
+
+
 def _classify_case_transform(src: str, tgt: str) -> str | None:
     """Return a case g-transformation tag if tokens differ only in casing."""
     if src.lower() != tgt.lower():
@@ -92,35 +276,70 @@ def _classify_case_transform(src: str, tgt: str) -> str | None:
     return None
 
 
-def _classify_inflection_tag(src: str, tgt: str) -> str | None:
-    """Return an ``$INFLECT_<PENN_TAG>`` label if ``tgt`` is an inflection of ``src``."""
+def _classify_inflection_tag(
+    src: str,
+    tgt: str,
+    *,
+    preferred_upos: str | None = None,
+) -> str | None:
+    """Return a verified directional ``$INFLECT_<PENN_TAG>`` label.
+
+    Prioritizes ``VERB`` over ``NOUN`` when ambiguous (unless ``preferred_upos``
+    specifies otherwise) and enforces the Round-Trip Decode Gate so tags like
+    ``$INFLECT_NNS`` are never emitted on plural-to-singular or verb edits.
+    """
     src_l = src.lower()
     tgt_l = tgt.lower()
     if src_l == tgt_l or not src.isalpha() or not tgt.isalpha():
         return None
+
+    pos_order = ("VERB", "NOUN", "ADJ")
+    if preferred_upos in pos_order:
+        pos_order = (preferred_upos, *(p for p in pos_order if p != preferred_upos))
+
     lemmas = lemminflect.getAllLemmas(src_l)
-    for pos, lemma_tuple in lemmas.items():
-        if pos not in {"VERB", "NOUN", "ADJ"}:
+    for pos in pos_order:
+        lemma_tuple = lemmas.get(pos)
+        if not lemma_tuple:
             continue
         inflections = lemminflect.getAllInflections(lemma_tuple[0], upos=pos)
         for penn_tag, forms in inflections.items():
-            if tgt_l in (f.lower() for f in forms):
-                candidate = f"$INFLECT_{penn_tag}"
-                return candidate if candidate in RESERVED_TAGS else TAG_INFLECT
+            candidate = f"$INFLECT_{penn_tag}"
+            if candidate not in RESERVED_INFLECT_MAP:
+                continue
+            if tgt_l in (f.lower() for f in forms) and verify_round_trip_tag(
+                src, candidate, tgt
+            ):
+                return candidate
     return None
 
 
-def _classify_replacement(src: str, tgt: str, *, protected_token: str) -> str:
-    """Map a single-token substitution to its GECToR edit tag."""
-    if src == protected_token or src == tgt:
+def _make_replace_tag(src: str, tgt: str) -> str:
+    """Emit lowercase ``$REPLACE_<tgt_low>`` when source casing inherits cleanly."""
+    if tgt not in _PRONOUN_KEEP_UPPER:
+        low_tag = f"$REPLACE_{tgt.lower()}"
+        if verify_round_trip_tag(src, low_tag, tgt):
+            return low_tag
+    return f"$REPLACE_{tgt}"
+
+
+def _classify_replacement(
+    src: str,
+    tgt: str,
+    *,
+    protected_token: str,
+    preferred_upos: str | None = None,
+) -> str:
+    """Map a single-token substitution to a round-trip verified GECToR edit tag."""
+    if src in (protected_token, tgt):
         return TAG_KEEP
     case_tag = _classify_case_transform(src, tgt)
-    if case_tag is not None:
+    if case_tag is not None and verify_round_trip_tag(src, case_tag, tgt):
         return case_tag
-    inflect_tag = _classify_inflection_tag(src, tgt)
+    inflect_tag = _classify_inflection_tag(src, tgt, preferred_upos=preferred_upos)
     if inflect_tag is not None:
         return inflect_tag
-    return f"$REPLACE_{tgt}"
+    return _make_replace_tag(src, tgt)
 
 
 def _is_spelling_like_replace(src_tok: str, tag: str) -> bool:
@@ -130,7 +349,8 @@ def _is_spelling_like_replace(src_tok: str, tag: str) -> bool:
     replacement = tag.removeprefix("$REPLACE_")
     if not src_tok.isalpha() or not replacement.isalpha():
         return False
-    return Levenshtein.distance(src_tok.lower(), replacement.lower()) <= 2
+    max_typo_dist = 2
+    return Levenshtein.distance(src_tok.lower(), replacement.lower()) <= max_typo_dist
 
 
 def align_sentence_pair(
@@ -138,23 +358,26 @@ def align_sentence_pair(
     target: str,
     *,
     protected_token: str = "<PROTECTED>",
+    source_upos: list[str] | None = None,
 ) -> AlignedSentence:
-    """Align a ``(source, target)`` pair into per-word GECToR edit and detect tags.
+    """Align a ``(source, target)`` pair into verified per-word GECToR edit tags.
 
     Prepends ``$START`` to the source sequence so leading insertions attach as
-    ``$APPEND_<tok>`` on index 0. Protected sentinel tokens are strictly locked
-    to ``$KEEP``.
+    ``$APPEND_<tok>`` on index 0. Protected placeholder tokens are strictly locked
+    to ``$KEEP``. Every replacement tag passes the Round-Trip Decode Gate.
 
     Args:
         source: Source sentence string.
         target: Clean target sentence string.
-        protected_token: Atomic sentinel token locked to ``$KEEP``.
+        protected_token: Atomic placeholder token locked to ``$KEEP``.
+        source_upos: Optional per-word UPOS tags aligned to ``tokenize_words(source)``.
 
     Returns:
         ``AlignedSentence`` with parallel source tokens, edit tags, and binary
         error-detection labels.
     """
-    src_tokens = [START_TOKEN, *tokenize_words(source)]
+    src_words = tokenize_words(source)
+    src_tokens = [START_TOKEN, *src_words]
     tgt_tokens = [START_TOKEN, *tokenize_words(target)]
     tags = [TAG_KEEP] * len(src_tokens)
 
@@ -168,23 +391,14 @@ def align_sentence_pair(
         elif op.tag == "insert":
             anchor = max(0, op.src_start - 1)
             if src_tokens[anchor] != protected_token:
-                inserted = tgt_tokens[op.dest_start]
-                tags[anchor] = f"$APPEND_{inserted}"
+                tags[anchor] = f"$APPEND_{tgt_tokens[op.dest_start]}"
         elif op.tag == "replace":
-            span_src = op.src_end - op.src_start
-            span_tgt = op.dest_end - op.dest_start
-            paired = min(span_src, span_tgt)
-            for offset in range(paired):
-                s_idx = op.src_start + offset
-                t_idx = op.dest_start + offset
-                tags[s_idx] = _classify_replacement(
-                    src_tokens[s_idx],
-                    tgt_tokens[t_idx],
-                    protected_token=protected_token,
-                )
-            for s_idx in range(op.src_start + paired, op.src_end):
-                if src_tokens[s_idx] != protected_token:
-                    tags[s_idx] = TAG_DELETE
+            _apply_replace_span(
+                (src_tokens, tgt_tokens, tags),
+                op=op,
+                protected_token=protected_token,
+                source_upos=source_upos,
+            )
 
     detect_labels = tuple(
         DETECT_KEEP_ID if tag == TAG_KEEP else DETECT_EDIT_ID for tag in tags
@@ -194,6 +408,40 @@ def align_sentence_pair(
         tags=tuple(tags),
         detect_labels=detect_labels,
     )
+
+
+def _apply_replace_span(
+    buffers: tuple[list[str], list[str], list[str]],
+    *,
+    op: object,
+    protected_token: str = "<PROTECTED>",
+    source_upos: list[str] | None = None,
+) -> None:
+    """Populate replacement and trailing deletion tags for one opcode span."""
+    src_tokens, tgt_tokens, tags = buffers
+    src_start = int(op.src_start)  # type: ignore[attr-defined]
+    src_end = int(op.src_end)  # type: ignore[attr-defined]
+    dest_start = int(op.dest_start)  # type: ignore[attr-defined]
+    dest_end = int(op.dest_end)  # type: ignore[attr-defined]
+
+    paired = min(src_end - src_start, dest_end - dest_start)
+    for offset in range(paired):
+        s_idx = src_start + offset
+        t_idx = dest_start + offset
+        upos = (
+            source_upos[s_idx - 1]
+            if source_upos is not None and 0 < s_idx <= len(source_upos)
+            else None
+        )
+        tags[s_idx] = _classify_replacement(
+            src_tokens[s_idx],
+            tgt_tokens[t_idx],
+            protected_token=protected_token,
+            preferred_upos=upos,
+        )
+    for s_idx in range(src_start + paired, src_end):
+        if src_tokens[s_idx] != protected_token:
+            tags[s_idx] = TAG_DELETE
 
 
 class TagVocabulary:
@@ -211,6 +459,10 @@ class TagVocabulary:
         """Return vocabulary size."""
         return len(self._tag_to_id)
 
+    def __contains__(self, tag: str) -> bool:
+        """Return True if ``tag`` is present in the vocabulary."""
+        return tag in self._tag_to_id
+
     @classmethod
     def build_from_counts(
         cls,
@@ -218,7 +470,7 @@ class TagVocabulary:
         *,
         max_size: int = 5000,
     ) -> TagVocabulary:
-        """Construct a bounded vocabulary prioritizing reserved tags then frequency.
+        """Construct a bounded vocabulary prioritizing reserved & pinned tags then frequency.
 
         Args:
             tag_counts: Observed edit-tag frequency counter across training data.
@@ -229,7 +481,7 @@ class TagVocabulary:
         """
         tag_to_id: dict[str, int] = {}
         for reserved in RESERVED_TAGS:
-            if len(tag_to_id) < max_size:
+            if len(tag_to_id) < max_size and reserved not in tag_to_id:
                 tag_to_id[reserved] = len(tag_to_id)
 
         for tag, _count in tag_counts.most_common():
@@ -311,14 +563,14 @@ def verify_ettin_tokenizer(
 
     Args:
         model_name: Hugging Face model identifier for the Ettin tokenizer.
-        protected_token: Atomic sentinel token to register.
+        protected_token: Atomic placeholder token to register.
         pad_multiple: SIMD embedding alignment multiple (default 64).
         max_seq_len: Maximum sequence length clamp (default 128).
 
     Returns:
         ``TokenizerCheckReport`` summarizing empirical verification checks.
     """
-    from transformers import AutoTokenizer  # noqa: PLC0415
+    from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     base_vocab_size = len(tokenizer)
@@ -350,13 +602,9 @@ def verify_ettin_tokenizer(
     )
     word_ids = batch.word_ids()
     seen_words: set[int] = set()
-    first_subword_mask: list[int] = []
     for wid in word_ids:
-        if wid is None or wid in seen_words:
-            first_subword_mask.append(IGNORE_INDEX)
-        else:
+        if wid is not None:
             seen_words.add(wid)
-            first_subword_mask.append(wid)
 
     expected_words = set(range(len(words)))
     subword_alignment_ok = seen_words == expected_words and protected_is_single

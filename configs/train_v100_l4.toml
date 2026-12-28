@@ -1,0 +1,69 @@
+# SPEC-WG-GEC-V1-001 (Rev 1.0.0) — Colab Pro L4-Optimized 3-Stage Curriculum
+# Saturated L4 config: micro_batch_size=256 (accum=1), num_workers=4 + prefetch=4,
+# fused CUDA AdamW, TF32 FP32 heads, native BF16 encoder.
+
+[model]
+backbone_model = "jhu-clsp/ettin-encoder-68m"
+protected_token = "<PROTECTED>"
+embedding_pad_multiple = 64
+max_seq_len = 128
+tag_vocab_size = 5000
+dropout = 0.1
+detect_loss_weight = 1.0
+label_smoothing = 0.05
+
+[paths]
+shards_dir = "data/shards_v1"
+vocab_dir = "data/vocab_v1"
+output_dir = "checkpoints/ettin_68m_track_a_v1"
+
+[runtime]
+seed = 42
+micro_batch_size = 256
+num_workers = 4
+weight_decay = 0.01
+max_grad_norm = 1.0
+save_every_steps = 2500
+eval_every_steps = 2500
+save_total_limit = 2
+log_every_steps = 100
+
+[stage0_cold_start]
+enabled = true
+data_stage = "stage1"
+freeze_encoder = true
+epochs = 1
+effective_batch_size = 256
+learning_rate = 1e-3
+warmup_ratio = 0.05
+lr_scheduler = "constant_with_warmup"
+
+[stage1_synthetic]
+enabled = true
+data_stage = "stage1"
+freeze_encoder = false
+epochs = 2
+effective_batch_size = 256
+learning_rate = 4e-5
+warmup_ratio = 0.05
+lr_scheduler = "cosine"
+
+[stage2_clean_room]
+enabled = true
+data_stage = "stage2"
+freeze_encoder = false
+epochs = 4
+effective_batch_size = 128
+learning_rate = 1e-5
+warmup_ratio = 0.05
+lr_scheduler = "cosine"
+
+[stage3_polish]
+enabled = true
+data_stage = "stage3"
+freeze_encoder = false
+epochs = 3
+effective_batch_size = 64
+learning_rate = 5e-6
+warmup_ratio = 0.10
+lr_scheduler = "linear"

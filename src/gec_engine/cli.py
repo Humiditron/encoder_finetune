@@ -4,18 +4,31 @@ __all__ = ["main"]
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import duckdb
 
 from gec_engine.config import load_config
-from gec_engine.data.download import download_c4_200m, download_fineweb_edu_shards
+from gec_engine.data.download import (
+    download_c4_200m,
+    download_fineweb_edu_shards,
+    iter_c4_200m_pairs,
+    iter_fineweb_sentences,
+)
 from gec_engine.data.eval_builder import (
     build_eval_csv,
     download_disjoint_fineweb_shard,
     load_disjoint_sentences,
 )
 from gec_engine.data.eval_slot import ingest_eval_dataset
+from gec_engine.data.gemini_batch import (
+    DEFAULT_GEMINI_BATCH_MODEL,
+    BatchPrepareOptions,
+    ingest_batch_output_jsonl,
+    prepare_batch_requests,
+    submit_gemini_batch,
+)
 from gec_engine.data.pipeline import normalize_staged_shards, run_full_pipeline
 from gec_engine.data.polish_v2 import run_build_polish_v2
 from gec_engine.data.tagger import verify_ettin_tokenizer
@@ -73,6 +86,53 @@ def _cmd_prepare(args: argparse.Namespace) -> None:
         cfg, stage=args.stage, limit_rows=args.limit_rows
     )
     print(json.dumps(manifest, indent=2))
+
+
+def _cmd_batch_prepare(args: argparse.Namespace) -> None:
+    """Build Gemini Batch API JSONL request files locally (zero API spend)."""
+    cfg = load_config(Path(args.config))
+    if args.stream == "stream1a_distill":
+        c4_zip = cfg.paths.raw_dir / "c4_200m" / "data.zip"
+        sentences = (src for src, _tgt in iter_c4_200m_pairs(c4_zip))
+    else:
+        fineweb_files = sorted((cfg.paths.raw_dir / "fineweb_edu").rglob("*.parquet"))
+        sentences = iter_fineweb_sentences(fineweb_files)
+
+    summary = prepare_batch_requests(
+        sentences,
+        Path(args.output_dir),
+        options=BatchPrepareOptions(
+            stream=args.stream,
+            target_sentences=args.count,
+            items_per_request=args.items_per_request,
+            seed=cfg.project.seed + 100,
+        ),
+    )
+    print(json.dumps(asdict(summary), indent=2))
+
+
+def _cmd_batch_submit(args: argparse.Namespace) -> None:
+    """Upload JSONL and submit an asynchronous Gemini Batch API job."""
+    result = submit_gemini_batch(
+        Path(args.requests_jsonl),
+        key_file=Path(args.key_file),
+        model=args.model,
+        display_name=args.display_name,
+    )
+    print(json.dumps(result, indent=2))
+
+
+def _cmd_batch_ingest(args: argparse.Namespace) -> None:
+    """Parse Gemini Batch output JSONL with hygiene + Round-Trip Decode Gate."""
+    cfg = load_config(Path(args.config))
+    summary = ingest_batch_output_jsonl(
+        Path(args.output_jsonl),
+        Path(args.index_jsonl),
+        output_parquet=Path(args.output_parquet),
+        config=cfg,
+        stream=args.stream,
+    )
+    print(json.dumps(asdict(summary), indent=2))
 
 
 def _cmd_build_polish_v2(args: argparse.Namespace) -> None:
@@ -182,6 +242,53 @@ def _cmd_stats(args: argparse.Namespace) -> None:
     rel.show()
 
 
+def _add_batch_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Register Gemini Batch API distillation subcommands."""
+    p_bp = sub.add_parser(
+        "batch-prepare",
+        help="Build Gemini Batch API JSONL request files locally (zero API spend).",
+    )
+    p_bp.add_argument("--config", default="configs/track_a_full.toml")
+    p_bp.add_argument(
+        "--stream",
+        choices=("stream1a_distill", "stream1b_synth"),
+        required=True,
+    )
+    p_bp.add_argument("--count", type=int, default=200_000)
+    p_bp.add_argument("--items-per-request", type=int, default=20)
+    p_bp.add_argument("--output-dir", default="data/batch")
+    p_bp.set_defaults(func=_cmd_batch_prepare)
+
+    p_bs = sub.add_parser(
+        "batch-submit",
+        help="Submit a prepared JSONL file to Google Gemini Batch API.",
+    )
+    p_bs.add_argument("--requests-jsonl", required=True)
+    p_bs.add_argument(
+        "--key-file",
+        required=True,
+        help="Path to local file containing the Gemini API key (does not read env vars).",
+    )
+    p_bs.add_argument("--model", default=DEFAULT_GEMINI_BATCH_MODEL)
+    p_bs.add_argument("--display-name", default="gec-v1-distill")
+    p_bs.set_defaults(func=_cmd_batch_submit)
+
+    p_bi = sub.add_parser(
+        "batch-ingest",
+        help="Ingest downloaded Gemini Batch output JSONL into verified Parquet.",
+    )
+    p_bi.add_argument("--config", default="configs/track_a_full.toml")
+    p_bi.add_argument(
+        "--stream",
+        choices=("stream1a_distill", "stream1b_synth"),
+        required=True,
+    )
+    p_bi.add_argument("--output-jsonl", required=True)
+    p_bi.add_argument("--index-jsonl", required=True)
+    p_bi.add_argument("--output-parquet", required=True)
+    p_bi.set_defaults(func=_cmd_batch_ingest)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Construct the ``gec-data`` argument parser."""
     parser = argparse.ArgumentParser(
@@ -207,6 +314,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_prep.add_argument("--limit-rows", type=int, default=None)
     p_prep.set_defaults(func=_cmd_prepare)
+
+    _add_batch_subparsers(sub)
 
     p_p2 = sub.add_parser(
         "build-polish-v2",

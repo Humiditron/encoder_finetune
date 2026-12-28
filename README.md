@@ -43,6 +43,7 @@ uv run gec-export benchmark --onnx artifacts/onnx/ettin_gec_int8.onnx --runs 100
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Package map, data flow, and system invariants.
 - [SPEC-WG-GEC-001 (Rev 0.3.0)](docs/SPEC-WG-GEC-001.md) — Architectural specification, backbone trade-offs, Track A/B licensing, and consolidated ratings.
 - [SPEC-WG-GEC-IMPL-001 (Rev 0.3.0)](docs/SPEC-WG-GEC-IMPL-001.md) — Release bundle format, ONNX Opset 18 tensor contract, tag decoding, IPC framing, and reference runner.
+- [SPEC-WG-GEC-V1-001 (Rev 1.0.0)](docs/SPEC-WG-GEC-V1-001.md) — `v1.0.0` upgrade blueprint: `v0.3.0` baseline diagnostics, clean `tag_vocab.json` v2, Round-Trip Decode Gate, hybrid LLM-distilled + `spaCy` curriculum, and Rust parity requirements.
 - [CHANGELOG.md](CHANGELOG.md) — Release history (Keep a Changelog v2.0).
 - [AGENTS.md](AGENTS.md) — Project-specific instructions for coding agents.
 

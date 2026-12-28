@@ -1,0 +1,379 @@
+"""Google Gemini Batch API distillation pipeline (Stream 1A minimal-edit + Stream 1B error synthesis)."""
+
+from __future__ import annotations
+
+__all__ = [
+    "DEFAULT_GEMINI_BATCH_MODEL",
+    "BatchIngestSummary",
+    "BatchPrepareSummary",
+    "ingest_batch_output_jsonl",
+    "prepare_batch_requests",
+    "submit_gemini_batch",
+]
+
+import json
+import random
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from gec_engine.data.hygiene import evaluate_pair, normalize_text, tokenize_words
+from gec_engine.data.protected import inject_protected_sentinel, mask_protected_spans
+from gec_engine.data.tagger import align_sentence_pair
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from gec_engine.config import PipelineConfig
+
+DEFAULT_GEMINI_BATCH_MODEL = "gemini-3.1-pro-preview"
+_ITEMS_PER_REQUEST = 20
+_MIN_BATCH_WORDS = 8
+_MAX_BATCH_WORDS = 64
+
+_STREAM_1A_SYSTEM_PROMPT = (
+    "You are a strict minimal-edit English grammatical error correction annotator.\n"
+    "Rules:\n"
+    "1. Fix ONLY genuine spelling, grammar, punctuation, article, preposition, verb-form, or confusable-word errors.\n"
+    "2. Make the fewest possible word-level edits (1 to 3 edits max). Do NOT paraphrase, reword style, or alter meaning.\n"
+    "3. Preserve every <PROTECTED> token verbatim in its exact position.\n"
+    "4. If a sentence is already grammatically acceptable English, return it unchanged.\n"
+    "5. Return ONLY a JSON array of corrected strings with the exact same length and order as the input array."
+)
+
+_STREAM_1B_SYSTEM_PROMPT = (
+    "You are an English writing error simulator creating realistic training pairs for a grammar checker.\n"
+    "Rules:\n"
+    "1. Given each clean English sentence, introduce 1 to 3 realistic human L1 or L2 writing errors "
+    "(e.g., missing/wrong articles, wrong prepositions, subject-verb agreement, irregular/passive participles, "
+    "verb tense drift, noun number, contextual homophones, redundant words, or natural typos).\n"
+    "2. Preserve every <PROTECTED> token verbatim and keep the sentence meaning intact.\n"
+    "3. Do NOT rewrite the whole sentence; keep character edit ratio <= 0.25.\n"
+    "4. Return ONLY a JSON array of corrupted strings with the exact same length and order as the input array."
+)
+
+_PAIR_SCHEMA = pa.schema(
+    [
+        ("stream", pa.string()),
+        ("source", pa.string()),
+        ("target", pa.string()),
+        ("source_tokens", pa.list_(pa.string())),
+        ("tags", pa.list_(pa.string())),
+        ("is_identity", pa.bool_()),
+        ("has_protected", pa.bool_()),
+    ]
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BatchPrepareSummary:
+    """Summary of generated Gemini Batch API JSONL request files."""
+
+    stream: str
+    output_jsonl: str
+    manifest_path: str
+    sentence_count: int
+    request_count: int
+    est_input_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class BatchIngestSummary:
+    """Summary of ingested and round-trip verified distilled pairs."""
+
+    stream: str
+    output_parquet: str
+    parsed_pairs: int
+    accepted_pairs: int
+    rejected_pairs: int
+
+
+def _make_batch_line(
+    key: str,
+    sentences: list[str],
+    *,
+    system_prompt: str,
+) -> dict[str, Any]:
+    """Build one Gemini Batch API JSONL request object."""
+    return {
+        "key": key,
+        "request": {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": json.dumps(sentences, ensure_ascii=False)}],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.2,
+                "responseMimeType": "application/json",
+                "responseSchema": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                },
+            },
+        },
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class BatchPrepareOptions:
+    """Options controlling Gemini Batch API JSONL request generation."""
+
+    stream: str
+    target_sentences: int
+    items_per_request: int = _ITEMS_PER_REQUEST
+    protected_rate: float = 0.15
+    seed: int = 2026
+
+
+def prepare_batch_requests(
+    sentences: Iterable[str],
+    output_dir: Path,
+    *,
+    options: BatchPrepareOptions,
+) -> BatchPrepareSummary:
+    """Build Gemini Batch API JSONL request files and index sidecar locally.
+
+    Packs ``options.items_per_request`` sentences per API call to cut
+    system-prompt token overhead by 20x. Performs zero network calls.
+
+    Args:
+        sentences: Source sentence stream (noisy inputs for ``stream1a``, clean
+            prose for ``stream1b``).
+        output_dir: Directory where JSONL request and index files are written.
+        options: ``BatchPrepareOptions`` controlling stream, count, and packing.
+
+    Returns:
+        ``BatchPrepareSummary`` with file paths and token estimates.
+    """
+    stream = options.stream
+    if stream not in {"stream1a_distill", "stream1b_synth"}:
+        msg = f"Unsupported stream: {stream}"
+        raise ValueError(msg)
+
+    system_prompt = (
+        _STREAM_1A_SYSTEM_PROMPT
+        if stream == "stream1a_distill"
+        else _STREAM_1B_SYSTEM_PROMPT
+    )
+    rng = random.Random(options.seed)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = output_dir / f"{stream}_requests.jsonl"
+    index_path = output_dir / f"{stream}_index.jsonl"
+
+    selected: list[str] = []
+    for raw in sentences:
+        if len(selected) >= options.target_sentences:
+            break
+        cleaned = normalize_text(raw)
+        words = tokenize_words(cleaned)
+        if not (_MIN_BATCH_WORDS <= len(words) <= _MAX_BATCH_WORDS):
+            continue
+        masked = mask_protected_spans(cleaned).masked_text
+        if rng.random() < options.protected_rate:
+            masked, _ = inject_protected_sentinel(masked, masked, rng)
+        selected.append(masked)
+
+    req_count = 0
+    est_tokens = 0
+    with (
+        jsonl_path.open("w", encoding="utf-8") as req_fh,
+        index_path.open("w", encoding="utf-8") as idx_fh,
+    ):
+        for offset in range(0, len(selected), options.items_per_request):
+            chunk = selected[offset : offset + options.items_per_request]
+            key = f"{stream}_{req_count:06d}"
+            req_obj = _make_batch_line(key, chunk, system_prompt=system_prompt)
+            req_fh.write(json.dumps(req_obj, ensure_ascii=False) + "\n")
+            idx_fh.write(json.dumps({"key": key, "inputs": chunk}, ensure_ascii=False) + "\n")
+            est_tokens += 180 + sum(len(s) // 4 for s in chunk)
+            req_count += 1
+
+    manifest_path = output_dir / f"{stream}_manifest.json"
+    summary = BatchPrepareSummary(
+        stream=stream,
+        output_jsonl=str(jsonl_path),
+        manifest_path=str(manifest_path),
+        sentence_count=len(selected),
+        request_count=req_count,
+        est_input_tokens=est_tokens,
+    )
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "stream": summary.stream,
+                "output_jsonl": summary.output_jsonl,
+                "index_jsonl": str(index_path),
+                "sentence_count": summary.sentence_count,
+                "request_count": summary.request_count,
+                "est_input_tokens": summary.est_input_tokens,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return summary
+
+
+def _read_api_key_file(key_file: Path) -> str:
+    """Read and validate an API key from a local file (never from env vars)."""
+    if not key_file.is_file():
+        msg = f"API key file not found: {key_file}"
+        raise FileNotFoundError(msg)
+    key = key_file.read_text(encoding="utf-8").strip()
+    if not key:
+        msg = f"API key file is empty: {key_file}"
+        raise ValueError(msg)
+    return key
+
+
+def submit_gemini_batch(
+    requests_jsonl: Path,
+    *,
+    key_file: Path,
+    model: str = DEFAULT_GEMINI_BATCH_MODEL,
+    display_name: str = "gec-v1-distill",
+) -> dict[str, str]:
+    """Upload a JSONL file and submit an asynchronous Gemini Batch API job.
+
+    Reads the API key strictly from ``key_file`` rather than environment
+    variables so app-testing credentials remain isolated.
+
+    Args:
+        requests_jsonl: Local JSONL file created by ``prepare_batch_requests``.
+        key_file: Path to a plain-text file containing the Gemini API key.
+        model: Gemini Batch API model ID (default ``gemini-3.1-pro-preview``).
+        display_name: Human-readable job label.
+
+    Returns:
+        Dictionary with uploaded file name, batch job name, and initial state.
+    """
+    api_key = _read_api_key_file(key_file)
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    uploaded = client.files.upload(
+        file=str(requests_jsonl),
+        config=types.UploadFileConfig(
+            display_name=requests_jsonl.name,
+            mime_type="jsonl",
+        ),
+    )
+    batch_job = client.batches.create(
+        model=model,
+        src=uploaded.name,
+        config={"display_name": display_name},
+    )
+    return {
+        "model": model,
+        "uploaded_file": str(uploaded.name),
+        "batch_job_name": str(batch_job.name),
+        "state": str(getattr(batch_job, "state", "SUBMITTED")),
+    }
+
+
+def _extract_response_array(record: dict[str, Any]) -> list[str] | None:
+    """Extract the JSON string array from a Gemini Batch output record."""
+    try:
+        candidates = record["response"]["candidates"]
+        text = candidates[0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+        return None
+    return parsed
+
+
+def ingest_batch_output_jsonl(
+    output_jsonl: Path,
+    index_jsonl: Path,
+    *,
+    output_parquet: Path,
+    config: PipelineConfig,
+    stream: str,
+) -> BatchIngestSummary:
+    """Parse Gemini Batch output JSONL, apply hygiene + Round-Trip Gate, write Parquet.
+
+    Args:
+        output_jsonl: Downloaded Gemini Batch result JSONL file.
+        index_jsonl: Sidecar ``*_index.jsonl`` mapping request keys to input arrays.
+        output_parquet: Destination Parquet file for verified pairs.
+        config: Validated ``PipelineConfig`` with hygiene thresholds.
+        stream: Either ``"stream1a_distill"`` or ``"stream1b_synth"``.
+
+    Returns:
+        ``BatchIngestSummary`` with exact accepted/rejected counts.
+    """
+    key_to_inputs: dict[str, list[str]] = {}
+    for line in index_jsonl.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        key_to_inputs[str(obj["key"])] = list(obj["inputs"])
+
+    prot_tok = config.project.protected_token
+    rows: list[dict[str, object]] = []
+    parsed_pairs = 0
+    rejected = 0
+
+    for line in output_jsonl.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        key = str(rec.get("key", ""))
+        inputs = key_to_inputs.get(key)
+        outputs = _extract_response_array(rec)
+        if inputs is None or outputs is None or len(inputs) != len(outputs):
+            rejected += len(inputs) if inputs else 1
+            continue
+
+        for inp, out in zip(inputs, outputs, strict=True):
+            parsed_pairs += 1
+            src_raw = inp if stream == "stream1a_distill" else out
+            tgt_raw = out if stream == "stream1a_distill" else inp
+            src = normalize_text(src_raw)
+            tgt = normalize_text(tgt_raw)
+            if src.count(prot_tok) != tgt.count(prot_tok):
+                rejected += 1
+                continue
+
+            is_identity = src == tgt
+            decision = evaluate_pair(
+                src, tgt, config.hygiene, allow_identity=is_identity
+            )
+            if not decision.accepted:
+                rejected += 1
+                continue
+
+            aligned = align_sentence_pair(src, tgt, protected_token=prot_tok)
+            rows.append(
+                {
+                    "stream": stream,
+                    "source": src,
+                    "target": tgt,
+                    "source_tokens": list(aligned.source_tokens),
+                    "tags": list(aligned.tags),
+                    "is_identity": is_identity,
+                    "has_protected": prot_tok in src,
+                }
+            )
+
+    output_parquet.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.Table.from_pylist(rows, schema=_PAIR_SCHEMA)
+    pq.write_table(table, output_parquet, compression="zstd")
+    return BatchIngestSummary(
+        stream=stream,
+        output_parquet=str(output_parquet),
+        parsed_pairs=parsed_pairs,
+        accepted_pairs=len(rows),
+        rejected_pairs=rejected,
+    )

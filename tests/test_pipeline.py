@@ -1,10 +1,7 @@
 from collections import Counter
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pyarrow.parquet as pq
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 from gec_engine.config import EvalSlotConfig, PathsConfig, PipelineConfig
 from gec_engine.data.eval_slot import ingest_eval_dataset
@@ -123,4 +120,4 @@ def test_normalize_staged_shards_cleans_curly_quotes(tmp_path: Path) -> None:
     assert cleaned["source"] == '"Their" going home.'
     assert cleaned["target"] == '"They\'re" going home.'
     assert "\u201c" not in cleaned["source_tokens"]
-    assert "$REPLACE_They're" in cleaned["tags"]
+    assert "$REPLACE_they're" in cleaned["tags"]

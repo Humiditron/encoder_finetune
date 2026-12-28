@@ -26,5 +26,7 @@ build/
 # Local secrets & OS files
 .env
 .env.*
+*.key
+gemini_api_key*
 .DS_Store
 Thumbs.db
