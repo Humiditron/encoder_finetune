@@ -25,8 +25,10 @@ from gec_engine.data.eval_slot import ingest_eval_dataset
 from gec_engine.data.gemini_batch import (
     DEFAULT_GEMINI_BATCH_MODEL,
     BatchPrepareOptions,
+    BatchQueueOptions,
     ingest_batch_output_jsonl,
     prepare_batch_requests,
+    run_batch_queue,
     submit_gemini_batch,
     watch_gemini_batch,
 )
@@ -121,6 +123,22 @@ def _cmd_batch_submit(args: argparse.Namespace) -> None:
         display_name=args.display_name,
     )
     print(json.dumps(result, indent=2))
+
+
+def _cmd_batch_run_all(args: argparse.Namespace) -> None:
+    """Resumably submit, poll, download, and ingest all chunks in data/batch/chunks."""
+    cfg = load_config(Path(args.config))
+    summary = run_batch_queue(
+        Path(args.batch_dir),
+        cfg,
+        options=BatchQueueOptions(
+            key_file=Path(args.key_file),
+            model=args.model,
+            max_concurrent=args.max_concurrent,
+            poll_seconds=args.poll_sec,
+        ),
+    )
+    print(json.dumps(summary, indent=2))
 
 
 def _cmd_batch_watch(args: argparse.Namespace) -> None:
@@ -284,6 +302,18 @@ def _add_batch_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bs.add_argument("--model", default=DEFAULT_GEMINI_BATCH_MODEL)
     p_bs.add_argument("--display-name", default="gec-v1-distill")
     p_bs.set_defaults(func=_cmd_batch_submit)
+
+    p_bra = sub.add_parser(
+        "batch-run-all",
+        help="Resumably submit, poll, download, and ingest all batch chunks automatically.",
+    )
+    p_bra.add_argument("--config", default="configs/track_a_full.toml")
+    p_bra.add_argument("--batch-dir", default="data/batch")
+    p_bra.add_argument("--key-file", required=True)
+    p_bra.add_argument("--model", default=DEFAULT_GEMINI_BATCH_MODEL)
+    p_bra.add_argument("--max-concurrent", type=int, default=2)
+    p_bra.add_argument("--poll-sec", type=int, default=60)
+    p_bra.set_defaults(func=_cmd_batch_run_all)
 
     p_bw = sub.add_parser(
         "batch-watch",

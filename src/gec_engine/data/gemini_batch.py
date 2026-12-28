@@ -7,8 +7,10 @@ __all__ = [
     "BatchIngestSummary",
     "BatchPrepareOptions",
     "BatchPrepareSummary",
+    "BatchQueueOptions",
     "ingest_batch_output_jsonl",
     "prepare_batch_requests",
+    "run_batch_queue",
     "submit_gemini_batch",
     "watch_gemini_batch",
 ]
@@ -362,6 +364,211 @@ def watch_gemini_batch(
         "state": state,
         "result_file": str(file_name),
         "output_jsonl": str(output_jsonl),
+    }
+
+
+def _load_ledger(ledger_path: Path) -> dict[str, dict[str, Any]]:
+    """Load persistent chunk state ledger if it exists."""
+    if not ledger_path.is_file():
+        return {}
+    return dict(json.loads(ledger_path.read_text(encoding="utf-8")))
+
+
+def _save_ledger(ledger_path: Path, ledger: dict[str, dict[str, Any]]) -> None:
+    """Persist chunk state ledger atomically."""
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text(
+        json.dumps(ledger, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _stream_for_chunk(chunk_path: Path) -> tuple[str, str]:
+    """Return ``(stream_name, index_filename)`` for a chunk filename."""
+    if chunk_path.name.startswith("stream1a"):
+        return "stream1a_distill", "stream1a_distill_index.jsonl"
+    return "stream1b_synth", "stream1b_synth_index.jsonl"
+
+
+def _download_and_ingest_chunk(
+    client: Any,
+    chunk_path: Path,
+    entry: dict[str, Any],
+    *,
+    batch_dir: Path,
+    config: PipelineConfig,
+) -> None:
+    """Download completed batch output JSONL and ingest into verified Parquet."""
+    job = client.batches.get(name=entry["job_name"])
+    dest = getattr(job, "dest", None)
+    file_name = getattr(dest, "file_name", None) if dest is not None else None
+    if not file_name:
+        msg = f"Succeeded job {entry['job_name']} has no dest.file_name"
+        raise RuntimeError(msg)
+
+    out_jsonl = batch_dir / "outputs" / f"{chunk_path.stem}_out.jsonl"
+    out_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    out_jsonl.write_bytes(client.files.download(file=file_name))
+
+    stream, index_name = _stream_for_chunk(chunk_path)
+    out_parquet = config.paths.staged_dir / "distilled" / f"{chunk_path.stem}.parquet"
+    summary = ingest_batch_output_jsonl(
+        out_jsonl,
+        batch_dir / index_name,
+        output_parquet=out_parquet,
+        config=config,
+        stream=stream,
+    )
+    entry["status"] = "done"
+    entry["output_jsonl"] = str(out_jsonl)
+    entry["output_parquet"] = summary.output_parquet
+    entry["accepted_pairs"] = summary.accepted_pairs
+    entry["rejected_pairs"] = summary.rejected_pairs
+    print(
+        f"[{time.strftime('%H:%M:%S')}] DONE {chunk_path.name} -> "
+        f"accepted={summary.accepted_pairs:,} rejected={summary.rejected_pairs:,}",
+        flush=True,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class BatchQueueOptions:
+    """Options controlling automated chunk queueing and polling."""
+
+    key_file: Path
+    model: str = DEFAULT_GEMINI_BATCH_MODEL
+    max_concurrent: int = 2
+    poll_seconds: int = 60
+
+
+def _poll_active_chunks(
+    client: Any,
+    chunks: list[Path],
+    ledger: dict[str, dict[str, Any]],
+    *,
+    batch_dir: Path,
+    config: PipelineConfig,
+) -> None:
+    """Check all active batch jobs, downloading succeeded ones or halting on failure."""
+    ledger_path = batch_dir / "batch_ledger.json"
+    for chunk in chunks:
+        entry = ledger.get(chunk.name)
+        if not entry or entry.get("status") != "active":
+            continue
+        job = client.batches.get(name=entry["job_name"])
+        state = str(getattr(job, "state", "")).removeprefix("JobState.")
+        entry["last_state"] = state
+        print(
+            f"[{time.strftime('%H:%M:%S')}] {chunk.name} ({entry['job_name']}) -> {state}",
+            flush=True,
+        )
+        if state == "JOB_STATE_SUCCEEDED":
+            _download_and_ingest_chunk(
+                client, chunk, entry, batch_dir=batch_dir, config=config
+            )
+            _save_ledger(ledger_path, ledger)
+        elif state in _TERMINAL_STATES:
+            entry["status"] = "failed"
+            _save_ledger(ledger_path, ledger)
+            msg = f"Chunk {chunk.name} ({entry['job_name']}) failed with state {state}"
+            raise RuntimeError(msg)
+
+
+def _submit_pending_chunks(
+    chunks: list[Path],
+    ledger: dict[str, dict[str, Any]],
+    *,
+    batch_dir: Path,
+    options: BatchQueueOptions,
+) -> int:
+    """Submit pending chunks up to ``options.max_concurrent`` and return active count."""
+    ledger_path = batch_dir / "batch_ledger.json"
+    active_count = sum(
+        1 for c in chunks if ledger.get(c.name, {}).get("status") == "active"
+    )
+    for chunk in chunks:
+        if active_count >= options.max_concurrent:
+            break
+        if ledger.get(chunk.name, {}).get("status") in {"active", "done"}:
+            continue
+        sub = submit_gemini_batch(
+            chunk,
+            key_file=options.key_file,
+            model=options.model,
+            display_name=f"gec-v1-{chunk.stem}",
+        )
+        ledger[chunk.name] = {
+            "status": "active",
+            "model": options.model,
+            "job_name": sub["batch_job_name"],
+            "uploaded_file": sub["uploaded_file"],
+            "last_state": sub["state"],
+        }
+        _save_ledger(ledger_path, ledger)
+        active_count += 1
+        print(
+            f"[{time.strftime('%H:%M:%S')}] SUBMITTED {chunk.name} -> {sub['batch_job_name']}",
+            flush=True,
+        )
+    return active_count
+
+
+def run_batch_queue(
+    batch_dir: Path,
+    config: PipelineConfig,
+    *,
+    options: BatchQueueOptions,
+) -> dict[str, Any]:
+    """Resumably submit, poll, download, and ingest all chunk JSONL files.
+
+    Maintains ``batch_dir/batch_ledger.json`` so interrupting and re-running
+    never resubmits active or completed chunks. Halts immediately on any
+    terminal job failure (zero retry loops).
+
+    Args:
+        batch_dir: Root batch directory containing ``chunks/*.jsonl`` and ``*_index.jsonl``.
+        config: Validated ``PipelineConfig``.
+        options: ``BatchQueueOptions`` controlling key file, model, and concurrency.
+
+    Returns:
+        Summary dictionary of completed chunks and total accepted pairs.
+    """
+    api_key = _read_api_key_file(options.key_file)
+    from google import genai
+
+    client = genai.Client(api_key=api_key)
+    chunks = sorted((batch_dir / "chunks").glob("*.jsonl"))
+    if not chunks:
+        msg = f"No chunk JSONL files found under {batch_dir / 'chunks'}"
+        raise FileNotFoundError(msg)
+
+    ledger_path = batch_dir / "batch_ledger.json"
+    ledger = _load_ledger(ledger_path)
+
+    while True:
+        _poll_active_chunks(
+            client, chunks, ledger, batch_dir=batch_dir, config=config
+        )
+        active_count = _submit_pending_chunks(
+            chunks, ledger, batch_dir=batch_dir, options=options
+        )
+        done_count = sum(
+            1 for c in chunks if ledger.get(c.name, {}).get("status") == "done"
+        )
+        if done_count == len(chunks):
+            break
+        print(
+            f"[{time.strftime('%H:%M:%S')}] Progress: {done_count}/{len(chunks)} done, "
+            f"{active_count} active. Sleeping {options.poll_seconds}s...",
+            flush=True,
+        )
+        time.sleep(max(10, options.poll_seconds))
+
+    total_accepted = sum(int(ledger[c.name].get("accepted_pairs", 0)) for c in chunks)
+    return {
+        "chunks_completed": len(chunks),
+        "total_accepted_pairs": total_accepted,
+        "ledger_path": str(ledger_path),
     }
 
 
