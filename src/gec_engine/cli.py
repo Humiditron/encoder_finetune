@@ -28,6 +28,7 @@ from gec_engine.data.gemini_batch import (
     ingest_batch_output_jsonl,
     prepare_batch_requests,
     submit_gemini_batch,
+    watch_gemini_batch,
 )
 from gec_engine.data.pipeline import normalize_staged_shards, run_full_pipeline
 from gec_engine.data.polish_v2 import run_build_polish_v2
@@ -118,6 +119,17 @@ def _cmd_batch_submit(args: argparse.Namespace) -> None:
         key_file=Path(args.key_file),
         model=args.model,
         display_name=args.display_name,
+    )
+    print(json.dumps(result, indent=2))
+
+
+def _cmd_batch_watch(args: argparse.Namespace) -> None:
+    """Poll a Gemini Batch job until completion and download output JSONL."""
+    result = watch_gemini_batch(
+        args.job,
+        key_file=Path(args.key_file),
+        output_jsonl=Path(args.output_jsonl),
+        poll_seconds=args.poll_sec,
     )
     print(json.dumps(result, indent=2))
 
@@ -272,6 +284,16 @@ def _add_batch_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParse
     p_bs.add_argument("--model", default=DEFAULT_GEMINI_BATCH_MODEL)
     p_bs.add_argument("--display-name", default="gec-v1-distill")
     p_bs.set_defaults(func=_cmd_batch_submit)
+
+    p_bw = sub.add_parser(
+        "batch-watch",
+        help="Poll a Gemini Batch job until done and download its output JSONL.",
+    )
+    p_bw.add_argument("--job", required=True)
+    p_bw.add_argument("--key-file", required=True)
+    p_bw.add_argument("--output-jsonl", required=True)
+    p_bw.add_argument("--poll-sec", type=int, default=60)
+    p_bw.set_defaults(func=_cmd_batch_watch)
 
     p_bi = sub.add_parser(
         "batch-ingest",

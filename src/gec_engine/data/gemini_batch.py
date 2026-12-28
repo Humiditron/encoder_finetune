@@ -5,14 +5,17 @@ from __future__ import annotations
 __all__ = [
     "DEFAULT_GEMINI_BATCH_MODEL",
     "BatchIngestSummary",
+    "BatchPrepareOptions",
     "BatchPrepareSummary",
     "ingest_batch_output_jsonl",
     "prepare_batch_requests",
     "submit_gemini_batch",
+    "watch_gemini_batch",
 ]
 
 import json
 import random
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +32,7 @@ if TYPE_CHECKING:
 
     from gec_engine.config import PipelineConfig
 
-DEFAULT_GEMINI_BATCH_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_GEMINI_BATCH_MODEL = "gemini-3.8-flash"
 _ITEMS_PER_REQUEST = 20
 _MIN_BATCH_WORDS = 8
 _MAX_BATCH_WORDS = 64
@@ -293,6 +296,72 @@ def submit_gemini_batch(
         "uploaded_file": str(uploaded.name),
         "batch_job_name": str(batch_job.name),
         "state": str(getattr(batch_job, "state", "SUBMITTED")),
+    }
+
+
+_TERMINAL_STATES = frozenset(
+    {
+        "JOB_STATE_SUCCEEDED",
+        "JOB_STATE_FAILED",
+        "JOB_STATE_CANCELLED",
+        "JOB_STATE_EXPIRED",
+    }
+)
+
+
+def watch_gemini_batch(
+    job_name: str,
+    *,
+    key_file: Path,
+    output_jsonl: Path,
+    poll_seconds: int = 60,
+) -> dict[str, str]:
+    """Poll a Gemini Batch API job until completion and download its output JSONL.
+
+    Stops immediately on any terminal failure state (zero retry loops).
+
+    Args:
+        job_name: Batch job resource name (e.g. ``batches/...``).
+        key_file: Path to local file containing the Gemini API key.
+        output_jsonl: Destination path for the downloaded output JSONL.
+        poll_seconds: Seconds between status checks (default 60).
+
+    Returns:
+        Dictionary with final state and downloaded output path.
+
+    Raises:
+        RuntimeError: If the batch job fails, cancels, expires, or has no output file.
+    """
+    api_key = _read_api_key_file(key_file)
+    from google import genai
+
+    client = genai.Client(api_key=api_key)
+    while True:
+        job = client.batches.get(name=job_name)
+        state = str(getattr(job, "state", "")).removeprefix("JobState.")
+        print(f"[{time.strftime('%H:%M:%S')}] {job_name} -> {state}", flush=True)
+        if state in _TERMINAL_STATES:
+            break
+        time.sleep(max(10, poll_seconds))
+
+    if state != "JOB_STATE_SUCCEEDED":
+        msg = f"Batch job {job_name} ended with non-success state: {state}"
+        raise RuntimeError(msg)
+
+    dest = getattr(job, "dest", None)
+    file_name = getattr(dest, "file_name", None) if dest is not None else None
+    if not file_name:
+        msg = f"Batch job {job_name} succeeded but returned no dest.file_name"
+        raise RuntimeError(msg)
+
+    raw_bytes = client.files.download(file=file_name)
+    output_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    output_jsonl.write_bytes(raw_bytes)
+    return {
+        "batch_job_name": job_name,
+        "state": state,
+        "result_file": str(file_name),
+        "output_jsonl": str(output_jsonl),
     }
 
 
