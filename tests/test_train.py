@@ -8,7 +8,7 @@ from gec_engine.train.metrics import EditMetricAccumulator
 
 
 def test_load_train_config_validates_default_toml() -> None:
-    cfg = load_train_config(Path("configs/train_ettin_68m.toml"))
+    cfg = load_train_config(Path("configs/train_v100_l4.toml"))
     assert cfg.model.backbone_model == "jhu-clsp/ettin-encoder-68m"
     assert cfg.model.max_seq_len == 128
     assert cfg.model.tag_vocab_size == 5000

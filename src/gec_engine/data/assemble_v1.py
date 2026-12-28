@@ -365,7 +365,13 @@ def assemble_v1_dataset(
         tag_counts=tag_counts,
     )
 
-    dist_err, dist_id = _load_distilled_rows(config.paths.staged_dir / "distilled")
+    ascii_distilled = config.paths.staged_dir.parent / "staged_ascii" / "distilled"
+    distilled_src = (
+        ascii_distilled
+        if ascii_distilled.is_dir() and any(ascii_distilled.glob("*.parquet"))
+        else (config.paths.staged_dir / "distilled")
+    )
+    dist_err, dist_id = _load_distilled_rows(distilled_src)
     rng.shuffle(dist_err)
     rng.shuffle(dist_id)
 
